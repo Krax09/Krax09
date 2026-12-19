@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}CamWatch{% endblock %}</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#677084; --line:#e3e6ec;
+          --ok:#1f8a4c; --bad:#c8372d; --warn:#b7791f; --accent:#2b5fd9; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171d; --card:#1c2029; --text:#e6e9ef; --muted:#9099ab; --line:#2c3240; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 24px; border-bottom:1px solid var(--line); background:var(--card); }
+  header a { color:var(--text); text-decoration:none; font-weight:600; font-size:18px; }
+  main { max-width:1100px; margin:0 auto; padding:24px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .card h2, .card h3 { margin:0 0 8px; font-size:16px; }
+  a.card { color:inherit; text-decoration:none; display:block; }
+  a.card:hover { border-color:var(--accent); }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
+  .on { background:var(--ok); } .off { background:var(--bad); } .unk { background:var(--muted); }
+  .muted { color:var(--muted); } .bad { color:var(--bad); } .ok { color:var(--ok); }
+  dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 14px; margin:0; }
+  dt { color:var(--muted); } dd { margin:0; word-break:break-all; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td { padding:6px 8px; border-top:1px solid var(--line); vertical-align:top; }
+  img.snap { width:100%; max-height:70vh; aspect-ratio:16/9; object-fit:contain; border-radius:8px; background:#000; display:block; }
+  button { font:inherit; padding:7px 14px; border-radius:7px; border:1px solid var(--line);
+           background:var(--card); color:var(--text); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { background:var(--bad); border-color:var(--bad); color:#fff; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .warnbox { border-left:4px solid var(--warn); padding:8px 12px; background:rgba(183,121,31,.08); margin:8px 0; }
+  input[type=text] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px;
+                     background:var(--bg); color:var(--text); }
+  code { font-size:13px; }
+</style>
+</head>
+<body>
+<header><a href="{{ url_for('index') }}">CamWatch</a></header>
+<main>{% block content %}{% endblock %}</main>
+</body>
+</html>

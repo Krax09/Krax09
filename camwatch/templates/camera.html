@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ cam.name }} — CamWatch{% endblock %}
+{% block content %}
+<h1 style="margin-top:0"><span class="dot {{ 'unk' if st.online is none else ('on' if st.online else 'off') }}"></span>{{ cam.name }}</h1>
+
+<div class="grid" style="grid-template-columns:2fr 1fr">
+  <div class="card">
+    {% if st.snapshot_uri %}
+      <img class="snap" id="snap" src="{{ url_for('snapshot', cam_id=cam.id) }}" alt="снимок">
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="live"> Обновлять каждую секунду</label>
+      </div>
+    {% else %}
+      <p class="muted">Снимок недоступен — камера не отдала адрес снимка по ONVIF.</p>
+    {% endif %}
+    {% if st.stream_uri %}
+      <p class="muted" style="margin-bottom:0">Видеопоток RTSP (открыть в VLC):<br><code>{{ st.stream_uri }}</code></p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <dl>
+      <dt>Статус</dt><dd>{% if st.online %}<span class="ok">в сети</span>{% elif st.online is none %}проверяется…{% else %}<span class="bad">не в сети</span>{% endif %}</dd>
+      <dt>ONVIF</dt><dd>{{ 'работает' if st.onvif_ok else 'нет' }}</dd>
+      <dt>Адрес</dt><dd>{{ cam.host }}:{{ cam.port }}</dd>
+      <dt>Производитель</dt><dd>{{ st.info.manufacturer or '—' }}</dd>
+      <dt>Модель</dt><dd>{{ st.info.model or '—' }}</dd>
+      <dt>Прошивка</dt><dd>{{ st.info.firmware or '—' }}</dd>
+      <dt>Серийный №</dt><dd>{{ st.info.serial or '—' }}</dd>
+      <dt>Железо</dt><dd>{{ st.info.hardware or '—' }}</dd>
+      <dt>Задержка</dt><dd>{{ ('%.0f мс'|format(st.latency_ms)) if st.latency_ms else '—' }}</dd>
+      <dt>Последняя проверка</dt><dd>{{ st.last_check|ts }}</dd>
+      <dt>Последний раз в сети</dt><dd>{{ st.last_seen|ts }}</dd>
+    </dl>
+    {% if st.error %}<p class="bad">{{ st.error }}</p>{% endif %}
+    <div class="row" style="margin-top:12px">
+      <form method="post" action="{{ url_for('check_now', cam_id=cam.id) }}"><button>Проверить сейчас</button></form>
+      <form method="post" action="{{ url_for('reboot', cam_id=cam.id) }}"
+            onsubmit="return confirm('Перезагрузить камеру?')"><button>Перезагрузить</button></form>
+    </div>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>Обновление прошивки</h3>
+  <div class="warnbox">
+    Используйте <b>только официальную прошивку производителя именно для этой модели и аппаратной ревизии</b>.
+    Неподходящий файл или пропадание питания во время прошивки могут вывести камеру из строя.
+    Не выключайте камеру и компьютер, пока идёт процесс.
+  </div>
+  {% if job %}
+    <div class="card" id="job" style="margin:8px 0">
+      {% for line in job.log %}<div>{{ line }}</div>{% endfor %}
+      {% if job.running %}<div class="muted">Идёт обновление…</div>{% endif %}
+    </div>
+  {% endif %}
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('firmware', cam_id=cam.id) }}">
+    <p><input type="file" name="firmware" required></p>
+    <p>Для подтверждения введите модель камеры{% if st.info.model %} (<code>{{ st.info.model }}</code>){% endif %}:
+       <input type="text" name="model" autocomplete="off" required></p>
+    <p><label><input type="checkbox" name="confirm" value="yes" required>
+       Я понимаю риск и проверил, что файл подходит к этой камере</label></p>
+    <button class="danger" {% if not st.onvif_ok %}disabled title="камера недоступна по ONVIF"{% endif %}>Прошить камеру</button>
+  </form>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>Журнал</h3>
+  <table>
+  {% for ts, c, kind, msg in events %}
+    <tr><td class="muted">{{ ts|ts }}</td><td>{{ msg }}</td></tr>
+  {% else %}<tr><td class="muted">Пока пусто</td></tr>{% endfor %}
+  </table>
+</div>
+
+<script>
+  const img = document.getElementById('snap'), live = document.getElementById('live');
+  if (img && live) setInterval(() => {
+    if (live.checked) img.src = "{{ url_for('snapshot', cam_id=cam.id) }}?t=" + Date.now();
+  }, 1000);
+  {% if job and job.running %}setTimeout(() => location.reload(), 2000);{% endif %}
+</script>
+{% endblock %}

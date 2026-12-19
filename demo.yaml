@@ -1,0 +1,10 @@
+# Демо-конфиг для эмулятора: python -m camwatch.fake_camera
+interval: 10
+database: demo.db
+cameras:
+  - id: demo
+    name: Демо-камера (эмулятор)
+    host: 127.0.0.1
+    port: 8000
+    user: admin
+    password: admin

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid">
+{% for cam_id, cam in cams.items() %}{% set st = state[cam_id] %}
+  <a class="card" href="{{ url_for('camera', cam_id=cam_id) }}">
+    <h2><span class="dot {{ 'unk' if st.online is none else ('on' if st.online else 'off') }}"></span>{{ cam.name }}</h2>
+    {% if st.snapshot_uri and st.online %}
+      <img class="snap" src="{{ url_for('snapshot', cam_id=cam_id) }}" alt="снимок">
+    {% endif %}
+    <dl style="margin-top:10px">
+      <dt>Адрес</dt><dd>{{ cam.host }}:{{ cam.port }}</dd>
+      <dt>Модель</dt><dd>{{ st.info.manufacturer }} {{ st.info.model or '—' }}</dd>
+      <dt>Прошивка</dt><dd>{{ st.info.firmware or '—' }}</dd>
+      <dt>Проверено</dt><dd>{{ st.last_check|ts }}{% if st.latency_ms %} · {{ '%.0f'|format(st.latency_ms) }} мс{% endif %}</dd>
+    </dl>
+    {% if st.error %}<p class="bad" style="margin:8px 0 0">{{ st.error }}</p>{% endif %}
+  </a>
+{% else %}
+  <div class="card">Камеры не настроены. Добавьте их в <code>config.yaml</code>.</div>
+{% endfor %}
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>Последние события</h3>
+  <table>
+  {% for ts, cam, kind, msg in events %}
+    <tr><td class="muted">{{ ts|ts }}</td><td>{{ cams[cam].name if cam in cams else cam }}</td><td>{{ msg }}</td></tr>
+  {% else %}<tr><td class="muted">Пока пусто</td></tr>{% endfor %}
+  </table>
+</div>
+<script>setTimeout(() => location.reload(), 15000);</script>
+{% endblock %}
