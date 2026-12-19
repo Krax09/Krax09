@@ -12,6 +12,19 @@ cameras:
     password_env: CAM_DVOR_PASSWORD   # пароль берётся из переменной окружения
     # password: "..."                 # или прямо здесь (менее безопасно)
 
+  # Камера O-KAM Pro (обычно без ONVIF). Сначала запустите:
+  #   python -m camwatch.probe 192.168.1.10 --user admin --password ПАРОЛЬ
+  # и возьмите порт и путь RTSP из его вывода.
+  - id: okam
+    name: Двор
+    host: 192.168.1.10
+    port: 10554              # порт, который probe показал открытым
+    onvif: false
+    rtsp_url: rtsp://admin:ПАРОЛЬ@192.168.1.10:10554/tcp/av0_0
+    manufacturer: O-KAM
+    model: O-KAM Pro
+    firmware: 20.311.109.1   # обновите вручную после прошивки через приложение
+
 # Пароль на сам веб-интерфейс (обязательно, если открываете его в сеть через --host 0.0.0.0)
 # web_auth:
 #   user: admin

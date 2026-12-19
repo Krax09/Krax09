@@ -20,7 +20,11 @@ class CameraConfig:
     port: int = 80
     user: str = ""
     password: str = ""
-    rtsp_port: int = 554
+    onvif: bool = True        # False: camera without ONVIF (e.g. O-KAM Pro) — ping + RTSP only
+    rtsp_url: str = ""        # RTSP stream for cameras without ONVIF
+    manufacturer: str = ""    # for cameras without ONVIF: shown as-is from the config
+    model: str = ""
+    firmware: str = ""
 
 
 @dataclass
@@ -108,7 +112,11 @@ class Monitor:
         st.latency_ms = tcp_ping(cfg.host, cfg.port)
         online = st.latency_ms is not None
 
-        if online:
+        if online and not cfg.onvif:
+            st.last_seen = st.last_check
+            st.stream_uri, st.error = cfg.rtsp_url, ""
+            st.info = DeviceInfo(manufacturer=cfg.manufacturer, model=cfg.model, firmware=cfg.firmware)
+        elif online:
             st.last_seen = st.last_check
             cam = self.client(cam_id)
             try:

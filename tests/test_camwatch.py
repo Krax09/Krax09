@@ -111,3 +111,22 @@ def test_web_auth(cam, tmp_path):
     import base64
     h = {"Authorization": "Basic " + base64.b64encode(b"u:p").decode()}
     assert client.get("/", headers=h).status_code == 200
+
+
+def test_non_onvif_camera(cam, tmp_path):
+    cfg = {"database": str(tmp_path / "t.db"),
+           "cameras": [{"id": "ok", "name": "Двор", "host": cam.host, "port": cam.port, "onvif": False,
+                        "rtsp_url": "rtsp://admin:secret@1.2.3.4:10554/tcp/av0_0",
+                        "manufacturer": "O-KAM", "model": "Pro", "firmware": "20.311.109.1"}]}
+    app = create_app(cfg, start_monitor=False)
+    st = app.monitor.check("ok")
+    assert st.online and st.info.firmware == "20.311.109.1" and not st.error
+    client = app.test_client()
+    page = client.get("/camera/ok").get_data(as_text=True)
+    assert "secret" not in page and "admin:***@" in page and "приложении производителя" in page
+    assert "secret" not in client.get("/api/status").get_data(as_text=True)
+
+
+def test_rtsp_probe_against_non_rtsp_port(cam):
+    from camwatch.probe import rtsp_request
+    assert not rtsp_request(cam.host, cam.port, "OPTIONS", "/").startswith("RTSP/")

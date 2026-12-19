@@ -5,6 +5,9 @@ import argparse
 import datetime as dt
 import functools
 import os
+import re
+import shutil
+import subprocess
 import threading
 import time
 
@@ -57,6 +60,10 @@ def create_app(cfg: dict, start_monitor: bool = True) -> Flask:
             abort(404)
         return monitor.cameras[cam_id]
 
+    @app.template_filter("mask")
+    def mask(url):
+        return re.sub(r"(rtsp://[^:/@]+:)[^@]*@", r"\1***@", url or "")
+
     @app.template_filter("ts")
     def fmt_ts(ts):
         return dt.datetime.fromtimestamp(ts).strftime("%d.%m %H:%M:%S") if ts else "—"
@@ -85,7 +92,10 @@ def create_app(cfg: dict, start_monitor: bool = True) -> Flask:
     @protected
     def snapshot(cam_id):
         cam_or_404(cam_id)
-        uri = monitor.state[cam_id].snapshot_uri
+        st = monitor.state[cam_id]
+        uri = st.snapshot_uri
+        if not uri and st.stream_uri:
+            return rtsp_frame(st.stream_uri)
         if not uri:
             abort(404)
         try:
@@ -93,6 +103,20 @@ def create_app(cfg: dict, start_monitor: bool = True) -> Flask:
         except OnvifError as e:
             return Response(str(e), 502)
         return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    def rtsp_frame(url):
+        """Grab one frame from an RTSP stream with ffmpeg (for cameras without ONVIF)."""
+        if not shutil.which("ffmpeg"):
+            return Response("Для снимка без ONVIF установите ffmpeg", 501)
+        try:
+            out = subprocess.run(["ffmpeg", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", url,
+                                  "-frames:v", "1", "-f", "image2", "-vcodec", "mjpeg", "-"],
+                                 capture_output=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            return Response("Камера не отдала кадр за 15 секунд", 504)
+        if out.returncode or not out.stdout:
+            return Response("Не удалось получить кадр: " + out.stderr.decode(errors="replace")[-300:], 502)
+        return Response(out.stdout, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.route("/camera/<cam_id>/reboot", methods=["POST"])
     @protected
@@ -154,7 +178,7 @@ def create_app(cfg: dict, start_monitor: bool = True) -> Flask:
                 "name": monitor.cameras[cam_id].name, "online": st.online, "onvif_ok": st.onvif_ok,
                 "latency_ms": st.latency_ms, "last_check": st.last_check, "last_seen": st.last_seen,
                 "error": st.error, "manufacturer": st.info.manufacturer, "model": st.info.model,
-                "firmware": st.info.firmware, "serial": st.info.serial, "stream_uri": st.stream_uri,
+                "firmware": st.info.firmware, "serial": st.info.serial, "stream_uri": mask(st.stream_uri),
             }
         return jsonify(out)
 

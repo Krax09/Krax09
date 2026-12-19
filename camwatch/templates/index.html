@@ -4,7 +4,7 @@
 {% for cam_id, cam in cams.items() %}{% set st = state[cam_id] %}
   <a class="card" href="{{ url_for('camera', cam_id=cam_id) }}">
     <h2><span class="dot {{ 'unk' if st.online is none else ('on' if st.online else 'off') }}"></span>{{ cam.name }}</h2>
-    {% if st.snapshot_uri and st.online %}
+    {% if (st.snapshot_uri or st.stream_uri) and st.online %}
       <img class="snap" src="{{ url_for('snapshot', cam_id=cam_id) }}" alt="снимок">
     {% endif %}
     <dl style="margin-top:10px">
