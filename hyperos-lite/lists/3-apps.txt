@@ -1,0 +1,41 @@
+# Предустановленные приложения — удаляются, если стоят
+com.mi.globalbrowser           # Mi Браузер (реклама)
+com.miui.videoplayer           # Mi Видео
+com.miui.player                # Mi Музыка
+com.miui.notes
+com.miui.compass
+com.miui.fm
+com.duokan.phone.remotecontroller  # Mi Пульт
+com.miui.cleaner               # Очистка (реклама)
+com.xiaomi.scanner
+com.mi.health
+com.google.android.youtube.music
+com.google.android.apps.youtube.music
+com.google.android.videos
+com.google.android.apps.tachyon        # Meet
+com.google.android.apps.docs           # Drive (по желанию)
+com.netflix.mediaclient
+com.netflix.partner.activation
+com.amazon.mShop.android.shopping
+com.booking
+com.linkedin.android
+com.spotify.music
+com.zhiliaoapp.musically       # TikTok
+com.block.juggle
+com.ss.android.ugc.trill
+# Российская прошивка (RU):
+ru.yandex.searchplugin
+ru.yandex.browser
+ru.yandex.yandexmaps
+ru.yandex.music
+ru.yandex.disk
+ru.yandex.market
+ru.ozon.app.android
+com.wildberries.ru
+com.vkontakte.android
+com.vk.vkvideo
+ru.mail.mailapp
+ru.ok.android
+ru.mts.mtstv
+ru.kinopoisk
+ru.rutube.app

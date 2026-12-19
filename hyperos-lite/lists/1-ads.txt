@@ -1,0 +1,20 @@
+# Реклама, аналитика, телеметрия — безопасно удалять
+com.miui.msa.global            # MSA: системная реклама MIUI/HyperOS
+com.miui.analytics             # аналитика Xiaomi
+com.miui.analytics.go
+com.xiaomi.discover            # «Обновление системных приложений» с рекламой
+com.miui.daemon                # сбор статистики
+com.miui.bugreport             # отчёты об ошибках
+com.miui.hybrid                # быстрые приложения (рекламные)
+com.miui.hybrid.accessory
+com.facebook.appmanager
+com.facebook.services
+com.facebook.system
+com.xiaomi.mipicks             # GetApps
+com.miui.global.packageinstaller.ads
+com.miui.yellowpage
+com.miui.miservice             # «Сервисы и обратная связь»
+com.xiaomi.glgm               # Игровой центр Xiaomi
+com.mi.global.bbs              # Xiaomi Community
+com.mi.global.shop             # Mi Store
+com.miui.android.fashiongallery # Карусель обоев на экране блокировки

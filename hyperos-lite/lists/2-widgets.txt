@@ -1,0 +1,8 @@
+# Виджеты, лента, «умные» подсказки — убирает визуальный шум
+com.miui.personalassistant     # Лента виджетов слева от рабочего стола (App Vault)
+com.mi.android.globalminusscreen
+com.mi.android.globalFileexplorer.ads
+com.miui.newhome
+com.google.android.apps.subscriptions.red  # Google One
+com.google.android.feedback
+com.google.android.apps.wellbeing          # Цифровое благополучие (по желанию)
