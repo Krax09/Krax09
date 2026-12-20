@@ -4,3 +4,7 @@ __pycache__/
 config.yaml
 *.db
 .pytest_cache/
+
+# Вельмора: промежуточная сборка и отладочный ключ подписи
+velmora/build/
+velmora/build-keys/
