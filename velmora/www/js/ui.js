@@ -178,7 +178,7 @@
       if (u === player || !u.root) continue;
       const d = V.d2(u.pos, player.pos);
       const isNpc = u.kind === 'npc';
-      if (d > (isNpc ? 55 : 42) && u !== tgt) continue;
+      if (d > (isNpc ? 55 : 42) && (u !== tgt || d > 70)) continue;
       if (u.dead && u !== tgt) continue;
       tmpV.set(u.pos.x, u.pos.y + (u.P ? u.P.height : 2) + 0.35, u.pos.z);
       tmpV.project(cam);

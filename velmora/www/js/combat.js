@@ -680,7 +680,7 @@
         if (!m.sc.adds && m.hp / m.maxHp < 0.5) {
           m.sc.adds = true;
           V.UI.alert('Скарр: «Ко мне, псы! Рвите его!»');
-          for (let i = 0; i < 2; i++) { const a = V.Game.spawnAdd('bandit', m.pos.x + V.rand(-6, 6), m.pos.z + V.rand(-6, 6), 6); if (a) C.engage(a, m.target); }
+          for (let i = 0; i < 2; i++) { const ang = V.rand(0, Math.PI * 2); const a = V.Game.spawnAdd('bandit', m.pos.x + Math.cos(ang) * 14, m.pos.z + Math.sin(ang) * 14, 5); if (a) C.engage(a, m.target); }
         }
       },
     },
@@ -730,7 +730,7 @@
         if (sc.shards) {
           const alive = sc.shards.filter((s) => !s.dead).length;
           m.dmgMult = (sc.p3 ? 1.25 : 1) + alive * 0.15;
-          if (alive > 0 && T > (sc.shardTick || 0)) { sc.shardTick = T + 3; C.heal(m, m, m.maxHp * 0.01 * alive, { quiet: true }); }
+          if (alive > 0 && T > (sc.shardTick || 0)) { sc.shardTick = T + 3; C.heal(m, m, m.maxHp * 0.006 * alive, { quiet: true }); }
         }
         // фаза 3: неистовство
         if (!sc.p3 && hpk < 0.3) {

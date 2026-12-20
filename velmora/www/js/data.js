@@ -34,7 +34,7 @@
       desc: 'Повелитель огня, льда и эфира. Мощные заклинания с дистанции, но хрупкое тело — держите врагов на расстоянии.',
       res: 'mana', resName: 'Мана', resColor: '#2f6fe0', main: 'int',
       base: { str: 5, agi: 6, int: 14, sta: 9 }, grow: { str: 0.8, agi: 0.9, int: 3.3, sta: 2.6 },
-      hpMult: 0.95, armorMult: 0.6, threat: 1, weapon: 'staff', ranged: false, caster: true,
+      hpMult: 1.0, armorMult: 0.6, threat: 1, weapon: 'staff', ranged: false, caster: true,
       abilities: ['a_firebolt', 'a_frost', 'a_counter', 'a_nova', 'a_blink', 'a_barrier', 'a_meteor', 'a_beam'],
     },
     ranger: {
@@ -272,7 +272,7 @@
   A.m_rock = { name: 'Бросок валуна', icon: '🪨', mob: true, cd: 8, range: 30, minRange: 6, target: 'enemy',
     run: (u, t) => { const p = t.pos.clone(); C().tele({ owner: u, at: p, radius: 4, time: 1.6, color: 0xff7733, label: 'Бросок валуна', fn: (list) => { for (const x of list) C().dmg(u, x, C().mobHit(u) * 2.2, 'physical', { ab: 'Бросок валуна' }); V.FX.burst(p, 0x9a8a7a, 2); V.Audio.sfx('explode'); } }); } };
   A.m_quake = { name: 'Землетрясение', icon: '🌋', mob: true, cd: 11, range: 0, target: 'none',
-    run: (u) => C().tele({ owner: u, at: u.pos, radius: 10, time: 2.2, follow: true, color: 0xff4411, label: 'Землетрясение', fn: (list) => { for (const x of list) C().dmg(u, x, C().mobHit(u) * 2.6, 'physical', { ab: 'Землетрясение' }); V.FX.ring(u.pos, 0xaa7744, 10); V.Game.shake(0.5); V.Audio.sfx('thunder'); } }) };
+    run: (u) => C().tele({ owner: u, at: u.pos, radius: 10, time: 2.2, follow: true, color: 0xff4411, label: 'Землетрясение', fn: (list) => { for (const x of list) C().dmg(u, x, C().mobHit(u) * 2.1, 'physical', { ab: 'Землетрясение' }); V.FX.ring(u.pos, 0xaa7744, 10); V.Game.shake(0.5); V.Audio.sfx('thunder'); } }) };
   A.m_devour = { name: 'Пожирание', icon: '🕳️', mob: true, cd: 22, cast: 3.0, range: 0, target: 'none', school: 'shadow', interruptible: true,
     run: (u) => { C().heal(u, u, u.maxHp * 0.08, { ab: 'Пожирание' }); V.FX.ring(u.pos, 0x8a3aff, 12); V.UI.alert('Варрхем поглощает силу осколков!'); } };
   A.m_shot = { name: 'Выстрел', icon: '🏹', mob: true, cd: 5, range: 28, target: 'enemy',
