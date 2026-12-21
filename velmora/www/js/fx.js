@@ -121,7 +121,7 @@
         '  float r = 1.0 - dot(d, d) * 4.0;',
         '  if (r <= 0.0) discard;',
         '  float a = r * r * vA;',
-        '  gl_FragColor = vec4(mix(vC, vec3(1.0), r * r * r * 0.55), a);',
+        '  gl_FragColor = vec4(mix(vC, vec3(1.0), r * r * r * 0.3), a);',
         '}'].join('\n'),
     });
     const pts = new THREE.Points(g, mat);
@@ -462,10 +462,10 @@
       if (st === 'poisonArrow') putGlow(x, y, z, 0.9, 0.5, 1, 0.3, 0.7);
     } else if (st === 'fire') {
       putChunk(x, y, z, 0.3, p.spin, p.spin * 0.7, 1, 0.85, 0.45);
-      putGlow(x, y, z, 2.6, 1, 0.45, 0.12, 0.95);
+      putGlow(x, y, z, 2.1, 1, 0.45, 0.12, 0.85);
     } else if (st === 'frost') {
       putChunk(x, y, z, 0.3, p.spin, p.spin * 0.6, 0.85, 0.97, 1);
-      putGlow(x, y, z, 2.0, 0.45, 0.85, 1, 0.85);
+      putGlow(x, y, z, 1.7, 0.45, 0.85, 1, 0.75);
     } else {
       putChunk(x, y, z, 0.26, p.spin, p.spin * 0.6, r, g, b);
       putGlow(x, y, z, 2.0, r, g, b, 0.85);
@@ -542,6 +542,32 @@
     return ob;
   };
 
+  // ── постоянные огоньки на узлах моделей (навершие посоха и т. п.), рисуются пулом свечения ──
+  const glows = [];
+  let glowT = 0;
+  FX.addGlow = function (P, o, color, size) {
+    if (!P || !o) return;
+    glows.push({ P, o, r: hexR(color), g: hexG(color), b: hexB(color), c: color, s: size || 1, lost: 0, ph: Math.random() * 6 });
+  };
+  function chainVisible(o) {
+    while (o) { if (!o.visible) return false; if (o === scene) return true; o = o.parent; }
+    return false;
+  }
+  function updateGlows(dt) {
+    glowT += dt;
+    for (let i = glows.length - 1; i >= 0; i--) {
+      const G = glows[i];
+      if (!G.P.root.parent) { if (++G.lost > 600) glows.splice(i, 1); continue; }
+      G.lost = 0;
+      if (!chainVisible(G.o)) continue;
+      G.o.getWorldPosition(tmpB);
+      if (!nearCam(tmpB.x, tmpB.z, 70)) continue;
+      const pulse = 0.85 + 0.15 * Math.sin(glowT * 3 + G.ph);
+      putGlow(tmpB.x, tmpB.y, tmpB.z, G.s * pulse, G.r, G.g, G.b, 0.6);
+      if (!LOW && Math.random() < dt * 5) emit(K_GLOW, tmpB.x + rnd(-0.1, 0.1), tmpB.y, tmpB.z + rnd(-0.1, 0.1), rnd(-0.2, 0.2), rnd(0.4, 0.9), rnd(-0.2, 0.2), rnd(0.5, 0.8), 0.45, 0.05, G.c, null, 0);
+    }
+  }
+
   // ───────────── Обновление ─────────────
   function release(e) {
     for (const m of e.objs) giveMesh(m);
@@ -607,6 +633,7 @@
         putGlow(p.x, p.y, p.z, s, r, g, b, p.alpha * fa * (1 - k));
       }
     }
+    updateGlows(dt);
     // параметры свечения: масштаб точек и затухание в тумане
     const G = V.Game;
     if (G && G.camera && G.renderer) {
