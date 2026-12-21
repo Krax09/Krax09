@@ -61,7 +61,7 @@
     const st = { str: 0, agi: 0, int: 0, sta: 0, armor: 0, crit: 5, haste: 0, dodge: 0, lifesteal: 0, speed: 0, dmgTaken: 0, resRegen: 0, rageGen: 0, petMult: 0, hpPct: 0, armorPct: 0 };
     for (const k of ['str', 'agi', 'int', 'sta']) st[k] = Math.round(cls.base[k] + cls.grow[k] * (L - 1));
     st.armor = Math.round(L * 8 * cls.armorMult + 10);
-    if (u.cls === 'shadowblade') st.dodge = 4;
+    if (u.cls === 'shadowblade') { st.dodge = 10; st.lifesteal = 0.04; }
     let weapon = null;
     for (const s of V.SLOTS) {
       const it = u.gear[s]; if (!it) continue;

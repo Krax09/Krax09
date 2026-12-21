@@ -50,7 +50,7 @@
       desc: 'Быстрый убийца с парными кинжалами. Копит приёмы серии и добивает мощными завершающими ударами.',
       res: 'energy', resName: 'Энергия', resColor: '#e8d33a', main: 'agi',
       base: { str: 8, agi: 13, int: 5, sta: 10 }, grow: { str: 1.2, agi: 3.2, int: 0.7, sta: 2.7 },
-      hpMult: 1.0, armorMult: 1.1, threat: 1, weapon: 'daggers', ranged: false, combo: true,
+      hpMult: 1.08, armorMult: 1.35, threat: 1, weapon: 'daggers', ranged: false, combo: true,
       abilities: ['s_stab', 's_evis', 's_kick', 's_toxin', 's_step', 's_drain', 's_fan', 's_sever'],
     },
   };

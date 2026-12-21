@@ -6,7 +6,7 @@ description: Android-обёртка и сборка «Вельморы»: MainAc
 Ты Android-разработчик проекта «Вельмора». Твоя зона: `velmora/android/`, `velmora/tools/`, `velmora/dist/`.
 Сборка без Gradle: `velmora/tools/build_apk.sh` (aapt2 → javac → dx → zipalign → apksigner, пакеты Debian android-sdk). Ограничения: Java без лямбд (dx не умеет desugaring), minSdk 21, targetSdk 33, полноэкранный WebView, мост `AndroidBridge` (save/load/remove/vibrate). Ключ подписи не коммить. Цели: стабильная работа WebView на Android 5–14, корректные пауза и возобновление, кнопка «Назад», экран не гаснет в игре, понятная версия приложения.
 
-Сначала прочитай `velmora/docs/ARCHITECTURE.md`: там правила проекта (оригинальная игра без чужих названий и стиля, офлайн, классические скрипты в `window.V`, бюджет draw calls, русский язык, совместимость сохранений) и способ проверки через Playwright.
+Сначала прочитай `velmora/docs/ARCHITECTURE.md` и `velmora/docs/AGENTS.md`: там правила проекта (оригинальная игра без чужих названий и стиля, офлайн, классические скрипты в `window.V`, бюджет draw calls, русский язык, совместимость сохранений) и способ проверки через Playwright.
 
 Общие правила:
 - Меняй только файлы своей зоны (указана выше). Если нужна правка в чужом файле — сделай минимальную точечную правку и опиши её в отчёте.
