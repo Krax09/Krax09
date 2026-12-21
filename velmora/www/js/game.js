@@ -605,6 +605,7 @@
       if (!cur || V.Items.score(it, p.cls) > V.Items.score(cur, p.cls) + 0.5) V.UI.offerEquip(it);
     }
     if (!quiet) {
+      V.Audio.sfx('item');
       V.UI.log(`Получено: <span style="color:${V.Items.color(it)}">[${V.esc(it.name)}]</span>`);
       if (it.type === 'equip' && it.rarity >= 2) V.UI.toast(`<span style="color:${V.Items.color(it)}">${it.icon} ${V.esc(it.name)}</span>`, 'loot');
     }
@@ -1389,6 +1390,7 @@
     const paused = play && V.UI.isWinOpen();
     if (!paused) V.T += dt;
     V.World.update(dt, V.T);
+    V.call(V.Audio, 'update', dt); // зона → музыка, эмбиент, шаги
     if (!play) { updateEnv(dt); updateMenuCamera(dt); animateIdle(dt); return; }
     if (paused) { updateEnv(0); updateCamera(dt); V.UI.update(0); return; }
     const p = G.player;

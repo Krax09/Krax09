@@ -452,6 +452,7 @@
   UI.isWinOpen = () => !!winName;
   UI.winName = () => winName;
   UI.openWin = function (name, arg) {
+    if (!winName) V.Audio.sfx('open');
     winName = name; winArg = arg || {};
     if (name === 'quest') UI.choiceIdx = null;
     if (name === 'dialog') UI.tutNote('talk');
@@ -462,6 +463,7 @@
     renderWin();
   };
   UI.closeWin = function () {
+    if (winName) V.Audio.sfx('close');
     winName = null; winArg = null;
     $('win').classList.add('hidden');
     UI.hideTip();
