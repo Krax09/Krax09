@@ -4,19 +4,35 @@
   const G = {};
   V.Game = G;
   const C = V.Combat;
-  const SAVE_KEY = 'velmora_save_v1', SET_KEY = 'velmora_settings';
+  const SAVE_KEY = 'velmora_save_v1', BAK_KEY = 'velmora_save_v1_bak', SET_KEY = 'velmora_settings';
+  const SAVE_SCHEMA = 2; // версия схемы сохранения (сохранения 1.0.0 — без поля schema, это схема 1)
+  const MAX_DT = 0.05; // ограничение шага симуляции (с): при FPS < 20 игра замедляется, а не «прыгает»
+  G.SAVE_KEY = SAVE_KEY; G.BAK_KEY = BAK_KEY; G.SAVE_SCHEMA = SAVE_SCHEMA;
   G.state = 'loading';
   G.nodes = [];
   G.spawns = [];
   G.timers = [];
   G.fps = 0;
   G.cam = { yaw: 0, pitch: 0.38, dist: 9, shake: 0 };
-  let renderer, scene, camera, hemi, sun, lastTs = 0, frames = 0, fpsT = 0, saveT = 0, cullT = 0, zone = null, envDungeon = null;
+  let renderer, scene, camera, hemi, sun, lastTs = 0, frames = 0, fpsT = 0, saveT = 0, cullT = 0, slowT = 0, zone = null, envDungeon = null;
   let preview = null, menuYaw = 0, menuDrag = null;
-  const tmp = new THREE.Vector3();
+  let resetDt = true; // следующий кадр начинается с номинального dt (после загрузки, паузы, долгого кадра)
+  const tmp = new THREE.Vector3(), camTgt = new THREE.Vector3(), camDir = new THREE.Vector3(), camPos = new THREE.Vector3();
+  const unitsBuf = [];
+
+  // Общие материалы и геометрии из кэша V.Models помечаются как общие, чтобы V.dispose их не освобождал.
+  (function tagModelCaches() {
+    const M = V.Models;
+    if (!M || M._sharedTagged) return;
+    M._sharedTagged = true;
+    const mat = M.mat, geo = M.geo;
+    M.mat = function () { return V.markShared(mat.apply(this, arguments)); };
+    M.geo = function () { return V.markShared(geo.apply(this, arguments)); };
+  })();
 
   // ───────────── Настройки ─────────────
-  const DEF_SET = { quality: 'medium', music: 0.5, sfx: 0.75, sens: 1, autoApproach: true, vibro: true, fps: false };
+  // adaptiveRes: 'auto' — адаптивное разрешение включено (кроме автотестов: navigator.webdriver), true/false — принудительно.
+  const DEF_SET = { quality: 'medium', music: 0.5, sfx: 0.75, sens: 1, autoApproach: true, vibro: true, fps: false, adaptiveRes: 'auto' };
   V.settings = Object.assign({}, DEF_SET, V.Store.load(SET_KEY) || {});
   G.setSetting = function (k, v) {
     if (v === 'true') v = true; else if (v === 'false') v = false; else if (!isNaN(+v) && k !== 'quality') v = +v;
@@ -29,11 +45,53 @@
   function applyQuality() {
     const q = V.settings.quality;
     const pr = Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : q === 'medium' ? 1.4 : 1);
+    AR.base = pr; AR.cur = pr; AR.min = pr * AR.MIN_K; AR.ceil = pr; AR.ceilUntil = 0;
     renderer.setPixelRatio(pr);
+    AR.lastSet = performance.now();
+    arReset(3);
     renderer.shadowMap.enabled = q === 'high';
     if (sun) sun.castShadow = q === 'high';
     G.viewDist = q === 'low' ? 110 : q === 'medium' ? 150 : 190;
     onResize();
+  }
+
+  // ───────────── Адаптивное разрешение ─────────────
+  // Средний FPS за окно WIN секунд: < LOW — pixelRatio понижается шагами до MIN_K от базового (из applyQuality),
+  // > HIGH — возвращается к базовому. setPixelRatio — не чаще раза в GAP секунд. Если после повышения FPS снова
+  // упал, выше этого значения не поднимаемся CEIL_HOLD секунд (нет «качелей»).
+  const AR = { base: 1, cur: 1, min: 0.6, MIN_K: 0.6, LOW: 28, HIGH: 50, WIN: 2.5, GAP: 2, CEIL_HOLD: 30,
+    DOWN: 0.85, UP: 1.1, frames: 0, time: 0, warm: 0, avg: 0, lastSet: 0, ceil: 1, ceilUntil: 0, lastDir: 0, changes: 0 };
+  G.adaptive = AR;
+  function arEnabled() {
+    const a = V.settings.adaptiveRes;
+    if (a === true || a === false) return a;
+    return !navigator.webdriver;
+  }
+  function arReset(warm) { AR.frames = 0; AR.time = 0; AR.warm = warm || 0; }
+  function arSetRatio(pr, now) {
+    pr = Math.round(pr * 100) / 100;
+    if (Math.abs(pr - AR.cur) < 0.01) return;
+    AR.lastDir = pr < AR.cur ? -1 : 1;
+    AR.cur = pr; AR.lastSet = now; AR.changes++;
+    renderer.setPixelRatio(pr);
+  }
+  function arUpdate(dtReal) {
+    if (!arEnabled()) { if (AR.cur !== AR.base) arSetRatio(AR.base, performance.now()); return; }
+    if (AR.warm > 0) { AR.warm -= dtReal; return; }
+    AR.frames++; AR.time += dtReal;
+    if (AR.time < AR.WIN) return;
+    AR.avg = AR.frames / AR.time;
+    AR.frames = 0; AR.time = 0;
+    const now = performance.now();
+    if (now - AR.lastSet < AR.GAP * 1000) return;
+    if (AR.avg < AR.LOW && AR.cur > AR.min + 0.005) {
+      // упали сразу после повышения — запомнить потолок
+      if (AR.lastDir > 0) { AR.ceil = AR.cur; AR.ceilUntil = now + AR.CEIL_HOLD * 1000; }
+      arSetRatio(Math.max(AR.min, AR.cur * AR.DOWN), now);
+    } else if (AR.avg > AR.HIGH && AR.cur < AR.base - 0.005) {
+      const cap = now < AR.ceilUntil ? Math.min(AR.base, AR.ceil * 0.97) : AR.base;
+      if (AR.cur < cap - 0.005) arSetRatio(Math.min(cap, AR.cur * AR.UP), now);
+    }
   }
 
   // ───────────── Инициализация ─────────────
@@ -61,7 +119,7 @@
     applyQuality();
     window.addEventListener('resize', onResize);
     const steps = [
-      ['Создание мира…', () => V.World.build(scene, q)],
+      ['Создание мира…', () => { V.World.build(scene, q); if (V.Models.vcMat) V.markShared(V.Models.vcMat); }],
       ['Заселение земель…', () => { V.FX.init(scene); spawnNpcs(); spawnMobs(); spawnNodes(); }],
       ['Подготовка интерфейса…', () => { V.UI.init(); V.Input.init(); }],
     ];
@@ -71,26 +129,62 @@
       const [txt, fn] = steps[i++];
       document.getElementById('loadtext').textContent = txt;
       document.getElementById('loadbar').style.width = Math.round(i / steps.length * 100) + '%';
-      setTimeout(() => { try { fn(); } catch (e) { console.error(e); document.getElementById('loadtext').textContent = 'Ошибка загрузки: ' + e.message; return; } next(); }, 30);
+      setTimeout(() => { try { fn(); } catch (e) { V.reportError(e, 'загрузка'); document.getElementById('loadtext').textContent = 'Ошибка загрузки: ' + e.message; return; } next(); }, 30);
     };
     next();
   };
   function onLoaded() {
     document.getElementById('loading').classList.add('hidden');
     G.toMainMenu();
+    resetDt = true;
     requestAnimationFrame(loop);
     window.onAndroidBack = () => G.onBack();
-    window.onAndroidPause = () => { if (G.state === 'play') G.save(false); V.Audio.suspend(); };
-    document.addEventListener('visibilitychange', () => { if (document.hidden) { if (G.state === 'play') G.save(false); V.Audio.suspend(); } else V.Audio.resume(); });
+    // Жизненный цикл: сворачивание (visibilitychange) и пауза Activity (onAndroidPause) останавливают симуляцию.
+    // Возврат: страница снова видима, onAndroidResume (если Android-часть его вызывает), фокус или касание.
+    window.onAndroidPause = () => G.pause('android');
+    window.onAndroidResume = () => G.resume('android');
+    document.addEventListener('visibilitychange', () => { if (document.hidden) G.pause('hidden'); else G.resume(); });
+    window.addEventListener('pagehide', () => G.pause('hidden'));
+    window.addEventListener('pageshow', () => { if (!document.hidden) G.resume(); });
+    window.addEventListener('focus', () => { if (!document.hidden) G.resume('android'); });
+    const wake = () => { if (pauseReasons.size && !document.hidden) G.resume(); };
+    window.addEventListener('pointerdown', wake, true);
+    window.addEventListener('keydown', wake, true);
     document.getElementById('fps').style.display = V.settings.fps ? '' : 'none';
     G.dayT = 0.36;
+    V.flushErrors();
   }
   function onResize() {
     const w = window.innerWidth, h = window.innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / h; camera.updateProjectionMatrix();
     if (V.UI.resize) V.UI.resize();
+    arReset(1);
   }
+
+  // ───────────── Пауза при сворачивании ─────────────
+  const pauseReasons = new Set();
+  G.isPaused = () => pauseReasons.size > 0;
+  G.pause = function (reason) {
+    reason = reason || 'hidden';
+    const was = pauseReasons.size > 0;
+    pauseReasons.add(reason);
+    if (was) return;
+    if (G.state === 'play') { try { G.save(false); } catch (e) { V.reportError(e, 'сохранение при паузе'); } }
+    V.call(V.Input, 'reset'); // палец, лежавший на джойстике при сворачивании, не «залипает»
+    V.call(V.Audio, 'suspend');
+    V.emit('pause', reason);
+  };
+  // resume(reason) снимает одну причину; без аргумента — все (страница снова видима).
+  G.resume = function (reason) {
+    if (!pauseReasons.size) return;
+    if (reason) pauseReasons.delete(reason); else pauseReasons.clear();
+    if (pauseReasons.size) return;
+    resetDt = true; // первый кадр после паузы — без скачка времени
+    arReset(2);
+    V.call(V.Audio, 'resume');
+    V.emit('resume');
+  };
 
   // ───────────── NPC, мобы, узлы ─────────────
   function spawnNpcs() {
@@ -123,9 +217,31 @@
   G.spawnAdd = function (type, x, z, level) {
     const p = V.World.randomPoint(x, z, 2);
     const u = C.makeMob(type, p.x, p.z, level);
-    u.isAdd = true;
+    u.isAdd = true; u.idleSince = 0;
     return u;
   };
+  // Удалить юнита из мира и освободить его GPU-ресурсы (общие материалы/геометрии из кэша не трогаются).
+  G.destroyUnit = function (u) {
+    if (!u) return;
+    u.remove();
+    disposeModel(u.P);
+    if (u.spawn && u.spawn.unit === u) u.spawn.unit = null;
+    if (G.player && G.player.target === u) G.selectTarget(null);
+  };
+  // У модели V.Models.build собственные только склеенные bakeGroup геометрии (материал V.Models.vcMat)
+  // и пятно тени P.shadow; остальное — из общего кэша.
+  function disposeModel(P) {
+    if (!P || !P.root) return;
+    if (P.root.parent) P.root.parent.remove(P.root);
+    const own = new Set();
+    P.root.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.material === V.Models.vcMat && o.geometry && !V.isShared(o.geometry)) own.add(o.geometry);
+    });
+    if (P.shadow) { own.add(P.shadow.geometry); own.add(P.shadow.material); }
+    V.dispose(P.root, { test: (r) => own.has(r) && !V.isShared(r) });
+  }
+  G.disposeModel = disposeModel;
   function nodeMesh(type) {
     const g = new THREE.Group();
     const M = V.Models;
@@ -172,21 +288,29 @@
     if (G.player) { removePlayer(); }
     V.Input.reset();
     V.UI.showScreen('menu');
-    const s = V.Store.load(SAVE_KEY);
+    const r = G.readSave();
+    const s = r.data;
     const cont = document.getElementById('btn-continue');
-    if (s && s.cls) {
+    cont.disabled = false;
+    if (s) {
       cont.style.display = '';
-      cont.innerHTML = `▶ Продолжить <small>${V.esc(s.name)} — ${V.CLASSES[s.cls].name}, ${s.level} ур.</small>`;
+      cont.innerHTML = `▶ Продолжить <small>${V.esc(s.name)} — ${V.CLASSES[s.cls].name}, ${s.level} ур.${r.source === 'backup' ? ' · резервная копия' : ''}</small>`;
+    } else if (r.corrupt) {
+      // основное и резервное сохранения не читаются — сообщаем, кнопка неактивна
+      cont.style.display = '';
+      cont.disabled = true;
+      cont.innerHTML = '⚠ Сохранение повреждено <small>восстановить не удалось — начните новую игру</small>';
     } else cont.style.display = 'none';
     V.Audio.music('menu');
     setEnv(false);
   };
   function removePlayer() {
     const p = G.player;
-    if (p.pet) p.pet.remove();
-    p.remove();
-    if (G.mountModel) { G.mountModel = null; }
+    if (G.mountModel) { disposeModel(G.mountModel); G.mountModel = null; }
+    if (p.pet) G.destroyUnit(p.pet);
     G.player = null;
+    G.destroyUnit(p);
+    G.approach = null; G.queued = null; G.gatherNode = null;
     // сбросить состояние мобов
     for (const u of V.units) if (u.kind === 'mob') { if (u.ai.state === 'combat') C.evade(u); u.threat.clear(); }
   }
@@ -221,8 +345,9 @@
     buildPreview();
   }
   function palette() { return { skin: SKINS[G.create.skin], hair: HAIRS[G.create.hair], hood: G.create.cls === 'arcanist' } }
+  function dropPreview() { if (preview) { disposeModel(preview); preview = null; } }
   function buildPreview() {
-    if (preview) scene.remove(preview.root);
+    dropPreview();
     preview = V.Models.build('humanoid', { look: V.Models.playerLook(G.create.cls, palette()) });
     preview.root.position.set(0, V.World.height(0, 120), 120);
     scene.add(preview.root);
@@ -233,16 +358,16 @@
     if (act === 'c-skin') { G.create.skin = +arg; renderCreate(); }
     if (act === 'c-hair') { G.create.hair = +arg; renderCreate(); }
     if (act === 'c-random') { G.create.name = G.randomName(); document.getElementById('cname').value = G.create.name; }
-    if (act === 'c-back') { if (preview) { scene.remove(preview.root); preview = null; } G.toMainMenu(); }
+    if (act === 'c-back') { dropPreview(); G.toMainMenu(); }
     if (act === 'c-start') {
       const nm = document.getElementById('cname').value.trim().slice(0, 16) || G.randomName();
-      if (preview) { scene.remove(preview.root); preview = null; }
+      dropPreview();
       G.newGame(nm, G.create.cls, palette());
     }
     if (act === 'm-new') {
-      const s = V.Store.load(SAVE_KEY);
+      const s = G.readSave().data;
       const el = document.getElementById('btn-new');
-      if (s && s.cls && el.dataset.confirm !== '1') { el.dataset.confirm = '1'; el.innerHTML = 'Новая игра <small>сохранение будет перезаписано — нажмите ещё раз</small>'; return; }
+      if (s && el.dataset.confirm !== '1') { el.dataset.confirm = '1'; el.innerHTML = 'Новая игра <small>сохранение будет перезаписано — нажмите ещё раз</small>'; return; }
       el.dataset.confirm = ''; el.innerHTML = '✦ Новая игра';
       G.openCreate();
     }
@@ -285,7 +410,8 @@
     return p;
   }
   G.newGame = function (name, cls, pal) {
-    V.Store.remove(SAVE_KEY);
+    V.Store.remove(SAVE_KEY); V.Store.remove(BAK_KEY);
+    lastSaveRaw = '';
     const k = V.CLASSES[cls];
     const gear = { weapon: V.Items.genEquip(1, 0, cls, 'weapon'), chest: V.Items.genEquip(1, 0, cls, 'chest') };
     const bag = new Array(24).fill(null);
@@ -297,13 +423,20 @@
     G.save(false);
   };
   G.continueGame = function () {
-    const s = V.Store.load(SAVE_KEY);
-    if (!s || !s.cls) return;
+    const r = G.readSave();
+    const s = r.data;
+    if (!s) { if (r.corrupt) V.UI.error('Сохранение повреждено'); return; }
     V.setUid((s.uidMax || 0) + 1);
     createPlayer(s);
     if (s.dayT != null) G.dayT = s.dayT;
     startPlay(false);
     V.UI.log('С возвращением, ' + V.esc(s.name) + '!', 'sys');
+    if (r.source === 'backup') {
+      // основное сохранение повреждено — сразу перезаписать его рабочей копией
+      V.UI.log('⚠ Основное сохранение было повреждено. Загружена резервная копия' + (s.time ? ' от ' + new Date(s.time).toLocaleString('ru-RU') : '') + '.', 'err');
+      setTimeout(() => V.UI.toast('⚠ Сохранение повреждено — загружена резервная копия'), 300);
+      G.save(false);
+    }
   };
   function startPlay(fresh) {
     G.state = 'play';
@@ -314,19 +447,120 @@
     V.UI.refreshTracker();
     if (fresh) setTimeout(() => V.UI.toast('Совет: левая половина экрана — движение, правая — камера. Нажмите на NPC, чтобы поговорить.'), 4200);
   }
+  // ───────────── Сохранения ─────────────
+  // Формат: JSON в ключе SAVE_KEY; перед каждой записью прошлое корректное сохранение копируется в BAK_KEY.
+  // Поле schema — версия схемы; MIGRATIONS[n] переводит данные со схемы n на n + 1. Сохранения без schema — схема 1.
+  let lastSaveRaw = '', saveFailShown = false;
   G.save = function (manual) {
     const p = G.player;
-    if (!p || G.state !== 'play') return;
+    if (!p || G.state !== 'play') return false;
     const data = {
-      v: 1, name: p.name, cls: p.cls, pal: p.pal, level: p.level, xp: p.xp, gold: p.gold,
+      v: 1, schema: SAVE_SCHEMA, ver: V.VERSION, name: p.name, cls: p.cls, pal: p.pal, level: p.level, xp: p.xp, gold: p.gold,
       pos: p.dead ? null : { x: p.pos.x, z: p.pos.z }, yaw: p.yaw, hp: p.dead ? p.maxHp * 0.5 : p.hp, res: p.res,
       gear: p.gear, bag: p.bag, talents: p.talents, quests: p.quests, flags: p.flags, rewardCache: p.rewardCache,
       dayT: G.dayT, playtime: p.playtime, uidMax: V.uid(), time: Date.now(),
     };
-    V.Store.save(SAVE_KEY, data);
-    if (manual) V.UI.toast('💾 Игра сохранена');
+    let json;
+    try { json = JSON.stringify(data); } catch (e) { V.reportError(e, 'сохранение'); return false; }
+    // резервная копия: только корректное прошлое сохранение (повреждённое не затирает хороший резерв)
+    const prev = V.Store.loadRaw(SAVE_KEY);
+    if (prev && prev !== json && (prev === lastSaveRaw || parseSave(prev).data)) V.Store.saveRaw(BAK_KEY, prev);
+    const ok = V.Store.saveRaw(SAVE_KEY, json);
+    if (ok) lastSaveRaw = json;
+    if (!ok && (manual || !saveFailShown)) { saveFailShown = true; V.UI.error('Не удалось сохранить игру'); }
+    else if (manual) V.UI.toast('💾 Игра сохранена');
+    return ok;
   };
-  G.wipeSave = function () { V.Store.remove(SAVE_KEY); };
+  G.wipeSave = function () { V.Store.remove(SAVE_KEY); V.Store.remove(BAK_KEY); lastSaveRaw = ''; };
+
+  const MIGRATIONS = {
+    // 1 → 2: появилось поле schema; данные 1.0.0 переносятся как есть, нормализация ниже — общая для всех схем.
+    1: (d) => d,
+  };
+  const num = (x, def) => (typeof x === 'number' && isFinite(x) ? x : def);
+  const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  G.migrateSave = function (d) {
+    if (!isObj(d)) return null;
+    let sc = Math.floor(num(d.schema, 1));
+    if (sc < 1) sc = 1;
+    while (sc < SAVE_SCHEMA) { d = MIGRATIONS[sc] ? MIGRATIONS[sc](d) || d : d; sc++; }
+    d.schema = Math.max(sc, SAVE_SCHEMA); // сохранение более новой версии читаем как есть
+    return normalizeSave(d);
+  };
+  // Значения по умолчанию и защита от мусора: битые поля заменяются, неизвестные предметы и задания отбрасываются.
+  function normalizeSave(d) {
+    d.level = V.clamp(Math.floor(num(d.level, 1)), 1, V.LEVEL_CAP);
+    d.xp = Math.max(0, num(d.xp, 0)); d.gold = Math.max(0, Math.floor(num(d.gold, 0)));
+    if (!(isObj(d.pos) && isFinite(d.pos.x) && isFinite(d.pos.z) && typeof d.pos.x === 'number' && typeof d.pos.z === 'number')) d.pos = null;
+    d.yaw = num(d.yaw, 0);
+    if (d.hp != null && !(num(d.hp, -1) > 0)) delete d.hp;
+    if (d.res != null && !(num(d.res, -1) >= 0)) delete d.res;
+    if (!isObj(d.pal)) d.pal = {};
+    if (typeof d.pal.skin !== 'number') d.pal.skin = SKINS[1];
+    if (typeof d.pal.hair !== 'number') d.pal.hair = HAIRS[0];
+    let dropped = 0;
+    const okItem = (it) => {
+      if (!isObj(it) || typeof it.type !== 'string') return false;
+      if (it.type === 'equip') return V.SLOTS.indexOf(it.slot) >= 0 && isObj(it.stats);
+      return !!V.ITEMS[it.id];
+    };
+    const bag = Array.isArray(d.bag) ? d.bag.slice(0, 24) : [];
+    for (let i = 0; i < bag.length; i++) {
+      const it = bag[i];
+      if (it == null) { bag[i] = null; continue; }
+      if (!okItem(it)) { bag[i] = null; dropped++; continue; }
+      it.count = Math.max(1, Math.floor(num(it.count, 1)));
+    }
+    while (bag.length < 24) bag.push(null);
+    d.bag = bag;
+    const gear = isObj(d.gear) ? d.gear : {};
+    for (const k of Object.keys(gear)) if (V.SLOTS.indexOf(k) < 0 || !okItem(gear[k]) || gear[k].type !== 'equip') { if (gear[k]) dropped++; delete gear[k]; }
+    d.gear = gear;
+    const tal = V.TALENTS[d.cls] || [];
+    const t = Array.isArray(d.talents) ? d.talents : [];
+    d.talents = [0, 1, 2].map((i) => { const x = Math.floor(num(t[i], -1)); return tal[i] && x >= 0 && x < tal[i].length ? x : -1; });
+    const q = isObj(d.quests) ? d.quests : {};
+    const active = {};
+    if (isObj(q.active)) for (const qid in q.active) if (V.QUESTS[qid]) active[qid] = { c: isObj(q.active[qid] && q.active[qid].c) ? q.active[qid].c : {} };
+    d.quests = { active, done: Array.isArray(q.done) ? q.done.filter((x) => typeof x === 'string') : [] };
+    if (!isObj(d.flags)) d.flags = {};
+    if (!isObj(d.rewardCache)) d.rewardCache = {};
+    const dt = num(d.dayT, 0.36); d.dayT = dt >= 0 && dt < 1 ? dt : 0.36;
+    d.playtime = Math.max(0, num(d.playtime, 0));
+    d.uidMax = Math.max(0, Math.floor(num(d.uidMax, 0)));
+    if (dropped) console.warn('[Вельмора] при загрузке отброшено повреждённых предметов: ' + dropped);
+    return d;
+  }
+  // Базовая проверка: без этих полей сохранение не открыть.
+  G.validateSave = function (d) {
+    if (!isObj(d)) return 'не объект';
+    if (typeof d.cls !== 'string' || !V.CLASSES[d.cls]) return 'неизвестный класс';
+    if (typeof d.name !== 'string' || !d.name.trim()) return 'нет имени';
+    if (!(typeof d.level === 'number' && isFinite(d.level) && d.level >= 1)) return 'неверный уровень';
+    if (d.bag != null && !Array.isArray(d.bag)) return 'неверная сумка';
+    if (d.gear != null && !isObj(d.gear)) return 'неверное снаряжение';
+    return '';
+  };
+  // Разбор строки сохранения: { data } или { error }.
+  function parseSave(raw) {
+    if (!raw) return { data: null, error: 'нет данных' };
+    let d;
+    try { d = JSON.parse(raw); } catch (e) { return { data: null, error: 'JSON: ' + e.message }; }
+    const bad = G.validateSave(d);
+    if (bad) return { data: null, error: bad };
+    try { d = G.migrateSave(d); } catch (e) { return { data: null, error: 'миграция: ' + e.message }; }
+    return d ? { data: d } : { data: null, error: 'миграция' };
+  }
+  // Чтение сохранения с откатом на резерв: { data, source: 'main' | 'backup' | null, corrupt, error }.
+  G.readSave = function () {
+    const raw = V.Store.loadRaw(SAVE_KEY);
+    const main = parseSave(raw);
+    if (main.data) return { data: main.data, source: 'main', corrupt: false };
+    const bak = parseSave(V.Store.loadRaw(BAK_KEY));
+    if (raw) console.warn('[Вельмора] основное сохранение повреждено (' + main.error + ')' + (bak.data ? ', используется резервная копия' : ', резерва нет: ' + bak.error));
+    if (bak.data) return { data: bak.data, source: 'backup', corrupt: !!raw, error: main.error };
+    return { data: null, source: null, corrupt: !!raw, error: raw ? main.error : '' };
+  };
 
   // ───────────── Вспомогательное ─────────────
   G.later = function (sec, fn) { G.timers.push({ at: V.T + sec, fn }); };
@@ -351,6 +585,7 @@
   G.addItem = function (it, quiet) {
     const p = G.player;
     if (!it) return false;
+    markVer++;
     const max = V.Items.stackMax(it);
     if (max > 1) {
       for (const b of p.bag) {
@@ -378,6 +613,7 @@
   };
   G.removeItem = function (id, n) {
     const p = G.player;
+    markVer++;
     for (let i = 0; i < p.bag.length && n > 0; i++) {
       const b = p.bag[i];
       if (b && b.id === id) { const t = Math.min(b.count, n); b.count -= t; n -= t; if (b.count <= 0) p.bag[i] = null; }
@@ -512,7 +748,7 @@
       p.P.mountY = 1.05;
       V.Audio.sfx('mount');
     } else {
-      if (G.mountModel) p.root.remove(G.mountModel.root);
+      if (G.mountModel) disposeModel(G.mountModel);
       G.mountModel = null;
       p.P.mountY = 0;
     }
@@ -570,14 +806,21 @@
     }
     return out;
   };
+  // Маркер над NPC запрашивается табличками каждый кадр — кэш на MARK_TTL мс, сброс при изменении заданий/сумки.
+  const markCache = {}, MARK_TTL = 400;
+  let markVer = 0;
+  G.questsChanged = function () { markVer++; };
   G.npcMarker = function (npc) {
     if (!G.player) return '';
+    const now = performance.now(), c = markCache[npc];
+    if (c && c.ver === markVer && c.p === G.player && now - c.t < MARK_TTL) return c.v;
     let best = '';
     for (const q of G.npcQuests(npc)) {
-      if (q.state === 'ready') return 'ready';
+      if (q.state === 'ready') { best = 'ready'; break; }
       if (q.state === 'available') best = 'available';
       else if (!best) best = 'active';
     }
+    markCache[npc] = { v: best, ver: markVer, p: G.player, t: now };
     return best;
   };
   G.rewardPreview = function (qid) {
@@ -592,7 +835,7 @@
   G.acceptQuest = function (qid) {
     const p = G.player;
     if (G.questState(qid) !== 'available') return;
-    p.quests.active[qid] = { c: {} };
+    p.quests.active[qid] = { c: {} }; markVer++;
     V.Audio.sfx('quest');
     V.UI.toast('📜 Новое задание: ' + V.esc(V.QUESTS[qid].name));
     V.UI.refreshTracker();
@@ -601,7 +844,7 @@
   };
   G.abandonQuest = function (qid) {
     const p = G.player;
-    delete p.quests.active[qid];
+    delete p.quests.active[qid]; markVer++;
     V.UI.refreshTracker();
     V.UI.log('Вы отказались от задания: ' + V.esc(V.QUESTS[qid].name));
   };
@@ -613,7 +856,7 @@
     if (p.bag.filter((b) => !b).length < needSlots) { V.UI.error('Освободите место в сумке'); return false; }
     for (const o of q.obj) if (o.item) G.removeItem(o.item, o.count);
     delete p.quests.active[qid];
-    p.quests.done.push(qid);
+    p.quests.done.push(qid); markVer++;
     p.gold += q.rew.gold || 0;
     for (const it of prev.items) G.addItem(it);
     if (prev.choice.length) G.addItem(prev.choice[choice || 0]);
@@ -634,7 +877,7 @@
       const q = V.QUESTS[qid];
       q.obj.forEach((o, i) => {
         if (o.type === 'talk' && o.npc === npc && !(p.quests.active[qid].c[i] >= 1)) {
-          p.quests.active[qid].c[i] = 1;
+          p.quests.active[qid].c[i] = 1; markVer++;
           V.UI.refreshTracker();
         }
       });
@@ -646,7 +889,7 @@
       const q = V.QUESTS[qid], st = p.quests.active[qid];
       q.obj.forEach((o, i) => {
         if (o.type === 'kill' && o.mob.includes(type) && (st.c[i] || 0) < o.count) {
-          st.c[i] = (st.c[i] || 0) + 1;
+          st.c[i] = (st.c[i] || 0) + 1; markVer++;
           V.UI.toast(`${V.esc(o.label)}: ${st.c[i]}/${o.count}`, 'qprog');
           if (G.questState(qid) === 'ready') { V.Audio.sfx('quest'); V.UI.log(`Задание «${V.esc(q.name)}» готово к сдаче.`, 'sys'); }
           V.UI.refreshTracker();
@@ -676,6 +919,7 @@
     if (p.level >= V.LEVEL_CAP) p.xp = 0;
   };
   function levelUp(p) {
+    markVer++;
     C.recalc(p);
     p.hp = p.maxHp; if (p.resType !== 'rage') p.res = p.resMax;
     V.FX.levelUp(p); V.Audio.sfx('levelup');
@@ -919,6 +1163,7 @@
   };
 
   // ───────────── Обновление игрока ─────────────
+  const tmpOld = new THREE.Vector3();
   function updatePlayer(dt) {
     const p = G.player;
     if (p.dead) { V.Models.animate(p.P, { move: 0, attack: -1, dead: true }, dt); syncRoot(p); return; }
@@ -959,7 +1204,7 @@
     }
     if (p.isStunned()) { mag = 0; moving = false; }
     const sp = p.speed() * (V.World.inWater(p.pos) ? 0.6 : 1) * mag;
-    const old = p.pos.clone();
+    const old = tmpOld.copy(p.pos);
     if (mag > 0 && sp > 0) {
       p.pos.x += mvx * sp * dt; p.pos.z += mvz * sp * dt;
       V.World.collide(p.pos, p.radius, old);
@@ -1029,6 +1274,7 @@
     duskTop: new THREE.Color(0x4a4a8a), duskHor: new THREE.Color(0xe8a070),
     nightTop: new THREE.Color(0x070b1e), nightHor: new THREE.Color(0x1a2848),
   };
+  const envTop = new THREE.Color(), envHor = new THREE.Color(), envMenuC = new THREE.Vector3(0, 0, 100);
   function setEnv(dungeon) {
     if (envDungeon === dungeon) return;
     envDungeon = dungeon;
@@ -1052,8 +1298,8 @@
     const el = Math.sin((h - 6) / 12 * Math.PI); // высота солнца
     const day = V.clamp(el * 1.6 + 0.35, 0, 1);
     const dusk = V.clamp(1 - Math.abs(el) * 3.5, 0, 1);
-    const top = SKY.nightTop.clone().lerp(SKY.dayTop, day).lerp(SKY.duskTop, dusk * 0.5);
-    const hor = SKY.nightHor.clone().lerp(SKY.dayHor, day).lerp(SKY.duskHor, dusk * 0.7);
+    const top = envTop.copy(SKY.nightTop).lerp(SKY.dayTop, day).lerp(SKY.duskTop, dusk * 0.5);
+    const hor = envHor.copy(SKY.nightHor).lerp(SKY.dayHor, day).lerp(SKY.duskHor, dusk * 0.7);
     V.World.skyU.top.value.copy(top); V.World.skyU.horizon.value.copy(hor);
     V.World.skyU.bottom.value.copy(hor).multiplyScalar(0.7);
     scene.fog.color.copy(hor);
@@ -1064,7 +1310,7 @@
     sun.intensity = 0.12 + 0.8 * day;
     sun.color.setRGB(1, 0.85 + 0.15 * (1 - dusk), 0.75 + 0.25 * (1 - dusk));
     const sa = (h - 6) / 12 * Math.PI;
-    const c = p ? p.pos : new THREE.Vector3(0, 0, 100);
+    const c = p ? p.pos : envMenuC;
     sun.position.set(c.x + Math.cos(sa) * 80, c.y + Math.max(20, Math.abs(Math.sin(sa)) * 110), c.z + 40);
     sun.target.position.copy(c);
     V.World.stars.material.opacity = V.clamp(1 - day * 1.6, 0, 1);
@@ -1085,10 +1331,10 @@
       const inp = V.Input.getMove();
       if (inp.y > 0.3 || p.mounted) c.yaw += V.angDiff(c.yaw, p.yaw) * Math.min(1, dt * 1.2);
     }
-    const tgt = new THREE.Vector3(p.pos.x, p.pos.y + 1.7 + (p.mounted ? 1 : 0), p.pos.z);
+    const tgt = camTgt.set(p.pos.x, p.pos.y + 1.7 + (p.mounted ? 1 : 0), p.pos.z);
     let dist = c.dist;
-    const dir = new THREE.Vector3(-Math.sin(c.yaw) * Math.cos(c.pitch), Math.sin(c.pitch), -Math.cos(c.yaw) * Math.cos(c.pitch));
-    const pos = tgt.clone().addScaledVector(dir, dist);
+    const dir = camDir.set(-Math.sin(c.yaw) * Math.cos(c.pitch), Math.sin(c.pitch), -Math.cos(c.yaw) * Math.cos(c.pitch));
+    const pos = camPos.copy(tgt).addScaledVector(dir, dist);
     if (V.World.inDungeon(p.pos)) {
       for (let i = 0; i < 12 && !V.World.inRooms(pos.x, pos.z, 0.3); i++) { dist *= 0.85; pos.copy(tgt).addScaledVector(dir, dist); }
       pos.y = Math.min(pos.y, 7.5);
@@ -1118,13 +1364,20 @@
 
   // ───────────── Главный цикл ─────────────
   function loop(ts) {
-    requestAnimationFrame(loop);
-    const dtReal = Math.min(0.05, (ts - lastTs) / 1000 || 0.016);
+    requestAnimationFrame(loop); // следующий кадр заказан до любой ошибки — цикл не останавливается
+    try { frame(ts); } catch (e) { V.reportError(e, 'кадр'); }
+  }
+  function frame(ts) {
+    if (pauseReasons.size) { lastTs = ts; return; } // свёрнуто: ни симуляции, ни отрисовки
+    let raw = (ts - lastTs) / 1000;
     lastTs = ts;
-    frames++; fpsT += dtReal;
-    if (fpsT >= 1) { G.fps = frames; frames = 0; fpsT = 0; }
-    try { step(dtReal); } catch (e) { console.error(e); }
-    renderer.render(scene, camera);
+    if (resetDt || !(raw > 0) || raw > 1) { raw = 1 / 60; resetDt = false; arReset(1); } // старт, пауза, долгий фриз
+    const dt = Math.min(MAX_DT, raw);
+    frames++; fpsT += raw;
+    if (fpsT >= 1) { G.fps = Math.round(frames / fpsT); frames = 0; fpsT = 0; }
+    arUpdate(raw);
+    try { step(dt); } catch (e) { V.reportError(e, 'шаг'); }
+    try { renderer.render(scene, camera); } catch (e) { V.reportError(e, 'отрисовка'); }
   }
   function step(dt) {
     const play = G.state === 'play' && G.player;
@@ -1135,45 +1388,27 @@
     if (paused) { updateEnv(0); updateCamera(dt); V.UI.update(0); return; }
     const p = G.player;
     // таймеры
-    for (let i = G.timers.length - 1; i >= 0; i--) if (V.T >= G.timers[i].at) { const t = G.timers[i]; G.timers.splice(i, 1); try { t.fn(); } catch (e) { console.error(e); } }
+    for (let i = G.timers.length - 1; i >= 0; i--) {
+      if (i >= G.timers.length || V.T < G.timers[i].at) continue;
+      const t = G.timers[i]; G.timers.splice(i, 1);
+      try { t.fn(); } catch (e) { V.reportError(e, 'таймер'); }
+    }
     const hpBefore = p.hp;
-    // юниты
-    for (const u of V.units.slice()) {
-      if (u.kind === 'mob') {
-        const far = V.d2(u.pos, p.pos) > 120 && u.ai.state === 'idle';
-        if (!far) { C.updateUnit(u, dt); C.ai(u, dt, p); }
-        if (u.dead && u.removeAt && V.T >= u.removeAt) { u.remove(); if (u.spawn && u.spawn.unit === u) u.spawn.unit = null; continue; }
-        if (!far && u.root && u.root.visible) {
-          const atk = V.T - u.attackT < 0.5 ? (V.T - u.attackT) / 0.5 : -1;
-          V.Models.animate(u.P, { move: u.moveNow, attack: atk, cast: !!u.cast, dead: u.dead }, dt);
-        }
-        syncRoot(u);
-      } else if (u.kind === 'pet') {
-        C.updateUnit(u, dt); C.petAI(u, dt, p);
-        const atk = V.T - u.attackT < 0.4 ? (V.T - u.attackT) / 0.4 : -1;
-        V.Models.animate(u.P, { move: u.moveNow, attack: atk, dead: u.dead }, dt);
-        syncRoot(u);
-      } else if (u.kind === 'npc') {
-        if (u.root.visible) { V.Models.animate(u.P, { move: 0, attack: -1 }, dt); }
-        const pd = V.d2(u.pos, p.pos);
-        if (pd < 8 && !p.dead) u.yaw += V.angDiff(u.yaw, V.yawTo(u.pos, p.pos)) * Math.min(1, dt * 3);
-        syncRoot(u);
-      } else if (u === p) {
-        C.updateUnit(p, dt);
-      }
+    // юниты (ошибка в одном юните не останавливает остальных)
+    const list = unitsBuf; list.length = 0;
+    for (const u of V.units) list.push(u);
+    for (const u of list) {
+      try { updateUnit(u, p, dt); } catch (e) { V.reportError(e, 'юнит ' + (u.type || u.kind)); }
     }
+    list.length = 0;
     if (p.hp < hpBefore) p._lastHit = V.T;
-    updatePlayer(dt);
-    // респавн мобов и узлов
-    for (const sp of G.spawns) {
-      if (!sp.unit && sp.respawnAt && V.T >= sp.respawnAt && V.d2xz(sp.x, sp.z, p.pos.x, p.pos.z) > 25) spawnAt(sp);
-      else if (sp.unit && sp.unit.dead && !sp.respawnAt) sp.respawnAt = V.T + 45;
-    }
-    for (const nd of G.nodes) if (!nd.active && V.T >= nd.respawnAt) { nd.active = true; nd.mesh.visible = true; }
+    try { updatePlayer(dt); } catch (e) { V.reportError(e, 'игрок'); }
     for (const nd of G.nodes) if (nd.active && nd.mesh.visible) nd.mesh.rotation.y += dt * 0.4;
-    // отсечение дальних объектов
+    // редкие обновления: отсечение по дистанции (4 раза в секунду), респавн и прочий учёт (2 раза в секунду)
     cullT -= dt;
     if (cullT <= 0) { cullT = 0.25; cull(p); }
+    slowT -= dt;
+    if (slowT <= 0) { slowT = 0.5; slowTick(p); }
     // выбор цели
     const t = p.target;
     if (t && (t.dead && V.T - t.deathT > 12 || (t.root && !t.root.parent))) G.selectTarget(null);
@@ -1184,15 +1419,57 @@
       const s = p.target.radius * 1.5 + 0.4; sel.scale.set(s, s, s);
       sel.material.color.setHex(p.target.kind === 'npc' || p.target.kind === 'pet' ? 0x44ff66 : (p.target.faction === 'neutral' && p.target.ai.state !== 'combat' ? 0xffd23a : 0xff3322));
     } else sel.visible = false;
-    // боевая музыка босса
-    const bossOn = V.units.some((u) => u.boss && !u.dead && u.ai.state === 'combat');
-    if (bossOn !== !!V._bossMusic) { V._bossMusic = bossOn; if (bossOn) V.Audio.music('boss'); else V.Audio.music(zone === 'mine' ? 'dungeon' : 'world'); }
-    V.FX.update(dt);
+    try { V.FX.update(dt); } catch (e) { V.reportError(e, 'эффекты'); }
     updateEnv(dt);
     updateCamera(dt);
-    V.UI.update(dt);
+    try { V.UI.update(dt); } catch (e) { V.reportError(e, 'интерфейс'); }
     saveT += dt;
     if (saveT > 30) { saveT = 0; G.save(false); }
+  }
+  function updateUnit(u, p, dt) {
+    if (u.kind === 'mob') {
+      const far = V.d2(u.pos, p.pos) > 120 && u.ai.state === 'idle';
+      if (!far) { C.updateUnit(u, dt); C.ai(u, dt, p); }
+      if (u.dead && u.removeAt && V.T >= u.removeAt) { G.destroyUnit(u); return; }
+      if (!far && u.root && u.root.visible) {
+        const atk = V.T - u.attackT < 0.5 ? (V.T - u.attackT) / 0.5 : -1;
+        V.Models.animate(u.P, { move: u.moveNow, attack: atk, cast: !!u.cast, dead: u.dead }, dt);
+      }
+      syncRoot(u);
+    } else if (u.kind === 'pet') {
+      C.updateUnit(u, dt); C.petAI(u, dt, p);
+      const atk = V.T - u.attackT < 0.4 ? (V.T - u.attackT) / 0.4 : -1;
+      V.Models.animate(u.P, { move: u.moveNow, attack: atk, dead: u.dead }, dt);
+      syncRoot(u);
+    } else if (u.kind === 'npc') {
+      if (u.root.visible) { V.Models.animate(u.P, { move: 0, attack: -1 }, dt); }
+      const pd = V.d2(u.pos, p.pos);
+      if (pd < 8 && !p.dead) u.yaw += V.angDiff(u.yaw, V.yawTo(u.pos, p.pos)) * Math.min(1, dt * 3);
+      syncRoot(u);
+    } else if (u === p) {
+      C.updateUnit(p, dt);
+    }
+  }
+  const ADD_IDLE_TTL = 25; // призванные боссом помощники, оставшиеся без боя, исчезают через столько секунд
+  function slowTick(p) {
+    // респавн мобов и узлов
+    for (const sp of G.spawns) {
+      if (!sp.unit && sp.respawnAt && V.T >= sp.respawnAt && V.d2xz(sp.x, sp.z, p.pos.x, p.pos.z) > 25) spawnAt(sp);
+      else if (sp.unit && sp.unit.dead && !sp.respawnAt) sp.respawnAt = V.T + 45;
+    }
+    for (const nd of G.nodes) if (!nd.active && V.T >= nd.respawnAt) { nd.active = true; nd.mesh.visible = V.World.inDungeon(nd.pos) === V.World.inDungeon(p.pos) && (!nd.def.quest || G.questActive(nd.def.quest)); }
+    // помощники боссов после сброса боя иначе копятся в мире
+    let bossOn = false;
+    for (let i = V.units.length - 1; i >= 0; i--) {
+      const u = V.units[i];
+      if (u.boss && !u.dead && u.ai.state === 'combat') bossOn = true;
+      if (!u.isAdd || u.dead) continue;
+      if (u.ai.state === 'combat') u.idleSince = 0;
+      else if (!u.idleSince) u.idleSince = V.T;
+      else if (V.T - u.idleSince > ADD_IDLE_TTL) G.destroyUnit(u);
+    }
+    // боевая музыка босса
+    if (bossOn !== !!V._bossMusic) { V._bossMusic = bossOn; if (bossOn) V.Audio.music('boss'); else V.Audio.music(zone === 'mine' ? 'dungeon' : 'world'); }
   }
   function animateIdle(dt) {
     for (const u of V.units) {
