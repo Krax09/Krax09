@@ -16,7 +16,7 @@
   const tmp = new THREE.Vector3();
 
   // ───────────── Настройки ─────────────
-  const DEF_SET = { quality: 'medium', music: 0.5, sfx: 0.75, sens: 1, autoApproach: true, vibro: true, fps: false };
+  const DEF_SET = { quality: 'medium', music: 0.5, sfx: 0.75, sens: 1, autoApproach: true, vibro: true, fps: false, uiScale: 1, tutorialDone: false };
   V.settings = Object.assign({}, DEF_SET, V.Store.load(SET_KEY) || {});
   G.setSetting = function (k, v) {
     if (v === 'true') v = true; else if (v === 'false') v = false; else if (!isNaN(+v) && k !== 'quality') v = +v;
@@ -312,7 +312,7 @@
     G.cam.yaw = p.yaw; G.cam.pitch = 0.38; G.cam.dist = 9;
     zone = null;
     V.UI.refreshTracker();
-    if (fresh) setTimeout(() => V.UI.toast('Совет: левая половина экрана — движение, правая — камера. Нажмите на NPC, чтобы поговорить.'), 4200);
+    if (fresh && V.settings.tutorialDone) setTimeout(() => V.UI.toast('Совет: левая половина экрана — движение, правая — камера. Нажмите на NPC, чтобы поговорить.'), 4200);
   }
   G.save = function (manual) {
     const p = G.player;
