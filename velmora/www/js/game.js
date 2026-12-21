@@ -1289,6 +1289,11 @@
     G.dayT = (G.dayT + dt / 960) % 1;
     const p = G.player;
     const dungeon = envDungeon;
+    if (V.World.updateAtmos) { // палитры зон, туман, свет, небо и вода — в world.js
+      const dayK = V.World.updateAtmos({ dt, scene, renderer, hemi, sun, camera, player: p, dungeon, dayT: G.dayT, viewDist: G.viewDist, center: p ? p.pos : envMenuC });
+      if (!dungeon && p && G.state === 'play' && !V._bossMusic) V.Audio.music(zone === 'mine' ? 'dungeon' : (dayK < 0.3 ? 'night' : 'world'));
+      return;
+    }
     if (dungeon) {
       scene.fog.color.setHex(0x07060a); scene.fog.near = 12; scene.fog.far = 75;
       renderer.setClearColor(0x07060a);

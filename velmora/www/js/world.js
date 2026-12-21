@@ -228,6 +228,8 @@
     const rng = V.rng(1337);
     W.anim = [];
     W.lights = [];
+    W.worldOnly = [];
+    W.quality = quality;
     buildTerrain(scene);
     buildWater(scene);
     buildSky(scene);
@@ -240,6 +242,7 @@
     buildVegetation(scene, rng, quality);
     bakeStatic(scene);
     bakeStatic(W.dungeonGroup);
+    buildMotes(scene, quality);
     buildMinimap();
   };
 
@@ -311,21 +314,123 @@
     W.terrain = m;
   }
 
+  // Вода: сетка только там, где есть вода; в вершинах — глубина и оттенок (мутная в топи).
+  // Шейдер (WebGL1, mediump): три бегущие волны в нормалях, френель к цвету неба, блик солнца/луны,
+  // светлая пенная кромка у берега. Координаты в шейдере — относительно камеры (точность mediump),
+  // фазы волн считаются на CPU.
+  const WAVES = [[0.38, 0.22, 1.1, 0.09], [-0.21, 0.47, 0.9, 0.07], [0.83, -0.61, 1.7, 0.035]];
   function buildWater(scene) {
-    const g = new THREE.PlaneGeometry(SIZE, SIZE, 1, 1); g.rotateX(-Math.PI / 2);
-    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: 0x3a6a8a, transparent: true, opacity: 0.72, emissive: 0x0a1a2a }));
-    m.position.y = W.WATER_Y;
-    scene.add(m);
-    W.water = m;
+    const N = 110, step = SIZE / N, NV = N + 1;
+    const pos = new Float32Array(NV * NV * 3), dep = new Float32Array(NV * NV), tint = new Float32Array(NV * NV * 4);
+    const deep = new THREE.Color(0x1d5878), murky = new THREE.Color(0x34442a), cold = new THREE.Color(0x2a6a90), c = new THREE.Color();
+    for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+      const k = j * NV + i, x = -HALF + i * step, z = -HALF + j * step;
+      pos[k * 3] = x; pos[k * 3 + 1] = 0; pos[k * 3 + 2] = z;
+      dep[k] = W.WATER_Y - W.height(x, z);
+      const w = zoneWeights(x, z);
+      c.copy(deep).lerp(cold, V.clamp((w.hills + w.pass) * 1.2, 0, 1)).lerp(murky, V.clamp(w.marsh * 1.6, 0, 1));
+      tint[k * 4] = c.r; tint[k * 4 + 1] = c.g; tint[k * 4 + 2] = c.b; tint[k * 4 + 3] = 1 - V.clamp(w.marsh * 1.4, 0, 0.6); // отражающая способность
+    }
+    const idx = [];
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const a0 = j * NV + i, b0 = a0 + 1, c0 = a0 + NV, d0 = c0 + 1;
+      if (Math.max(dep[a0], dep[b0], dep[c0], dep[d0]) > -0.35) idx.push(a0, c0, b0, b0, c0, d0);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('depth', new THREE.BufferAttribute(dep, 1));
+    g.setAttribute('tint', new THREE.BufferAttribute(tint, 4));
+    g.setIndex(idx);
+    g.computeBoundingSphere();
+    W.waterU = {
+      uCam: { value: new THREE.Vector3() }, uPh: { value: new THREE.Vector3() }, uFoam: { value: 0 },
+      uSkyTop: { value: new THREE.Color(0x3a78c8) }, uSkyHor: { value: new THREE.Color(0xbcd8e8) },
+      uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.3).normalize() }, uSunCol: { value: new THREE.Color(0xfff2dd) },
+      uAmb: { value: new THREE.Color(0.8, 0.8, 0.85) },
+      uFogCol: { value: new THREE.Color(0xbcd8e8) }, uFogNear: { value: 60 }, uFogFar: { value: 160 },
+    };
+    const wv = (i) => 'vec2(' + WAVES[i][0].toFixed(2) + ', ' + WAVES[i][1].toFixed(2) + ')';
+    const m = new THREE.ShaderMaterial({
+      uniforms: W.waterU, transparent: true, depthWrite: false, fog: false,
+      vertexShader: [
+        'attribute float depth; attribute vec4 tint;',
+        'uniform vec3 uCam;',
+        'varying float vDepth; varying vec4 vTint; varying vec3 vRel; varying float vFogD;',
+        'void main() {',
+        '  vec4 w = modelMatrix * vec4(position, 1.0);',
+        '  vRel = w.xyz - uCam; vDepth = depth; vTint = tint;',
+        '  vec4 mv = viewMatrix * w; vFogD = -mv.z;',
+        '  gl_Position = projectionMatrix * mv;',
+        '}'].join('\n'),
+      fragmentShader: [
+        'uniform vec3 uPh; uniform float uFoam; uniform vec3 uSkyTop; uniform vec3 uSkyHor; uniform vec3 uSunDir; uniform vec3 uSunCol;',
+        'uniform vec3 uAmb; uniform vec3 uFogCol; uniform float uFogNear; uniform float uFogFar;',
+        'varying float vDepth; varying vec4 vTint; varying vec3 vRel; varying float vFogD;',
+        'void main() {',
+        '  vec2 p = vRel.xz;',
+        '  float a1 = dot(p, ' + wv(0) + ') + uPh.x;',
+        '  float a2 = dot(p, ' + wv(1) + ') + uPh.y;',
+        '  float a3 = dot(p, ' + wv(2) + ') + uPh.z;',
+        '  vec2 gr = ' + wv(0) + ' * (cos(a1) * ' + WAVES[0][3].toFixed(3) + ') + ' + wv(1) + ' * (cos(a2) * ' + WAVES[1][3].toFixed(3) + ') + ' + wv(2) + ' * (cos(a3) * ' + WAVES[2][3].toFixed(3) + ');',
+        '  vec3 n = normalize(vec3(-gr.x, 1.0, -gr.y));',
+        '  vec3 v = normalize(-vRel);',
+        '  float ndv = max(dot(n, v), 0.0);',
+        '  float f1 = 1.0 - ndv; float f2 = f1 * f1;',
+        '  float fres = 0.06 + 0.94 * f2 * f2;',
+        '  float dk = clamp(vDepth / 2.5, 0.0, 1.0);',
+        '  vec3 shallow = vTint.rgb * 1.5 + vec3(0.03, 0.08, 0.06);',
+        '  vec3 body = mix(shallow, vTint.rgb, dk) * (uAmb * 1.1 + 0.05);',
+        '  vec3 r = reflect(-v, n);',
+        '  vec3 refl = mix(uSkyHor, uSkyTop, clamp(r.y * 1.6, 0.0, 1.0));',
+        '  vec3 col = mix(body, refl, fres * 0.85 * vTint.a);',
+        '  vec3 h = normalize(uSunDir + v);',
+        '  col += uSunCol * pow(max(dot(n, h), 0.0), 90.0) * 1.3 * vTint.a;',
+        '  float shore = 1.0 - smoothstep(0.0, 0.32, vDepth);',
+        '  float band = 0.5 + 0.5 * sin(vDepth * 9.0 - uFoam + sin(a1 * 2.0) * 0.7);',
+        '  float foam = shore * (0.5 + 0.5 * band);',
+        '  col = mix(col, vec3(0.93, 0.97, 1.0) * (uAmb * 0.9 + 0.08), foam * 0.6 * vTint.a);',
+        '  float alpha = max(mix(0.6, 0.9, dk), foam * 0.8) * smoothstep(-0.04, 0.07, vDepth);',
+        '  col = mix(col, uFogCol, smoothstep(uFogNear, uFogFar, vFogD));',
+        '  gl_FragColor = vec4(col, alpha);',
+        '}'].join('\n'),
+    });
+    const mesh = new THREE.Mesh(g, m);
+    mesh.position.y = W.WATER_Y;
+    mesh.userData.dynamic = true;
+    scene.add(mesh);
+    W.water = mesh;
+  }
+  function updateWater(cam, t) {
+    if (!W.waterU) return;
+    const U = W.waterU, c = cam.position, TAU = Math.PI * 2;
+    U.uCam.value.copy(c);
+    const ph = (i) => (((WAVES[i][0] * c.x + WAVES[i][1] * c.z + WAVES[i][2] * t) % TAU) + TAU) % TAU;
+    U.uPh.value.set(ph(0), ph(1), ph(2));
+    U.uFoam.value = (t * 1.6) % TAU;
   }
 
   function buildSky(scene) {
     const g = new THREE.SphereGeometry(400, 16, 10);
-    W.skyU = { top: { value: new THREE.Color(0x3a78c8) }, horizon: { value: new THREE.Color(0xbcd8e8) }, bottom: { value: new THREE.Color(0x6a8a9a) } };
+    W.skyU = {
+      top: { value: new THREE.Color(0x3a78c8) }, horizon: { value: new THREE.Color(0xbcd8e8) }, bottom: { value: new THREE.Color(0x6a8a9a) },
+      sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color(0, 0, 0) },
+      moonDir: { value: new THREE.Vector3(0, -1, 0) }, moonK: { value: 0 },
+    };
     const m = new THREE.ShaderMaterial({
       uniforms: W.skyU, side: THREE.BackSide, depthWrite: false, fog: false,
       vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix*vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }',
-      fragmentShader: 'uniform vec3 top; uniform vec3 horizon; uniform vec3 bottom; varying vec3 vW; void main(){ float h = normalize(vW - cameraPosition).y; vec3 c = h > 0.0 ? mix(horizon, top, pow(min(1.0,h*1.4), 0.7)) : mix(horizon, bottom, min(1.0, -h*4.0)); gl_FragColor = vec4(c, 1.0); }',
+      fragmentShader: [
+        'uniform vec3 top; uniform vec3 horizon; uniform vec3 bottom; uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 moonDir; uniform float moonK;',
+        'varying vec3 vW;',
+        'void main(){',
+        '  vec3 d = normalize(vW - cameraPosition); float h = d.y;',
+        '  vec3 c = h > 0.0 ? mix(horizon, top, pow(min(1.0, h * 1.4), 0.7)) : mix(horizon, bottom, min(1.0, -h * 4.0));',
+        '  float s = max(dot(d, sunDir), 0.0); float s2 = s * s; float s4 = s2 * s2;',
+        '  c += sunCol * (s4 * s4 * 0.22 + smoothstep(0.9965, 0.998, s) * 1.4) * step(-0.02, h);',
+        '  float m = max(dot(d, moonDir), 0.0);',
+        '  c += vec3(0.78, 0.85, 1.0) * moonK * (smoothstep(0.9975, 0.9988, m) * 0.85 + pow(m, 40.0) * 0.1) * step(-0.02, h);',
+        '  gl_FragColor = vec4(c, 1.0);',
+        '}'].join('\n'),
     });
     const sky = new THREE.Mesh(g, m); sky.renderOrder = -10; sky.frustumCulled = false;
     scene.add(sky); W.sky = sky;
@@ -644,9 +749,13 @@
     // кристаллы на стенах
     const cr = segs.filter(() => rng() < 0.18);
     const cm = new THREE.InstancedMesh(V.Models.geo('oct', 0.6), mat(0x66ddff, { emissive: 0x2288aa }), cr.length);
+    const glintPts = [];
     cr.forEach((s, i) => {
       o.position.set(s[0] + (rng() - 0.5), 1 + rng() * 3, s[1] + (rng() - 0.5)); o.scale.set(0.6, 1.5 + rng(), 0.6); o.rotation.set(rng(), rng(), rng());
       o.updateMatrix(); cm.setMatrixAt(i, o.matrix);
+      const deep = o.position.z < -222;
+      glintPts.push([o.position.x, o.position.y + 0.3, o.position.z, 2.2 + rng() * 1.6, deep || rng() < 0.3 ? 0xb47cff : 0x66ddff]);
+      glintPts.push([o.position.x + (rng() - 0.5) * 2, 0.4 + rng() * 5, o.position.z + (rng() - 0.5) * 2, 0.5 + rng() * 0.5, rng() < 0.5 ? 0x9fe8ff : 0xd8a8ff]);
     });
     D.add(cm);
     // опорные балки и факелы
@@ -668,6 +777,12 @@
       c.position.set(x, 3, z); c.scale.set(0.8, 3, 0.8); D.add(c);
       addCircle(x, z, 1.2);
     }
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * Math.PI * 2;
+      glintPts.push([DX + Math.cos(a) * 15, 3.2, -246 + Math.sin(a) * 15, 6, 0xb45cff]);
+      glintPts.push([DX + Math.cos(a) * 15, 5.6, -246 + Math.sin(a) * 15, 2.5, 0xe0c0ff]);
+    }
+    buildGlints(D, glintPts, 1);
     const BL = new THREE.PointLight(0xb45cff, 2.2, 50, 2); BL.position.set(DX, 8, -246); D.add(BL);
     const BL2 = new THREE.PointLight(0x66ddff, 1.6, 40, 2); BL2.position.set(DX, 6, -120); D.add(BL2);
     // порталы выхода
@@ -710,7 +825,7 @@
       const m = new THREE.InstancedMesh(geom, material, list.length);
       list.forEach((t, i) => { fn(o, t); o.updateMatrix(); m.setMatrixAt(i, o.matrix); if (colorFn) m.setColorAt(i, colorFn(t)); });
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
-      scene.add(m); return m;
+      scene.add(m); W.worldOnly.push(m); return m;
     }
     const white = (c) => new THREE.MeshLambertMaterial({ color: c });
     // лиственные
@@ -739,6 +854,10 @@
     for (const t of dead) addCircle(t[0], t[2], 0.4 * t[3]);
     for (const t of rocks) if (t[3] > 0.9) addCircle(t[0], t[2], 0.8 * t[3]);
     for (const t of crystals) addCircle(t[0], t[2], 0.5 * t[3]);
+    // блики кристаллов холмов (сильнее ночью)
+    const gp = crystals.map((t) => [t[0], t[1] + 2.4 * t[3], t[2], 2.4 * t[3], (t[0] * 7 + t[2]) % 3 < 1 ? 0xc89cff : 0x8fe6ff]);
+    const hg = buildGlints(scene, gp, 0.4);
+    if (hg) { W.worldOnly.push(hg); W.hillGlints = hg; }
     W.treeCount = trees.length + pines.length + dead.length;
   }
 
@@ -781,8 +900,240 @@
     return { u: (x + HALF) / SIZE, v: (z + HALF) / SIZE, dungeon: false };
   };
 
+  // ───── Блики кристаллов: мерцающие светящиеся точки (1 вызов отрисовки на набор) ─────
+  // pts: [x, y, z, размер, цвет]; k — базовая яркость (для холмов меняется днём/ночью).
+  W.glintU = { uTime: { value: 0 }, uScale: { value: 300 }, uNear: { value: 20 }, uFar: { value: 80 } };
+  const SOFT_DOT_FS = [
+    'varying vec3 vC; varying float vA;',
+    'void main() {',
+    '  vec2 d = gl_PointCoord - vec2(0.5);',
+    '  float r = 1.0 - dot(d, d) * 4.0;',
+    '  if (r <= 0.0) discard;',
+    '  gl_FragColor = vec4(mix(vC, vec3(1.0), r * r * r * 0.5), r * r * vA);',
+    '}'].join('\n');
+  function buildGlints(parent, pts, k) {
+    if (!pts.length) return null;
+    const n = pts.length, pos = new Float32Array(n * 3), col = new Float32Array(n * 3), sz = new Float32Array(n), sd = new Float32Array(n);
+    const c = new THREE.Color();
+    pts.forEach((p, i) => {
+      pos[i * 3] = p[0]; pos[i * 3 + 1] = p[1]; pos[i * 3 + 2] = p[2];
+      c.setHex(p[4]); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+      sz[i] = p[3]; sd[i] = (Math.sin(i * 12.9898 + p[0] * 78.233) * 43758.5453) % 1;
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('pcol', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('psize', new THREE.BufferAttribute(sz, 1));
+    g.setAttribute('seed', new THREE.BufferAttribute(sd, 1));
+    g.computeBoundingSphere();
+    const U = { uTime: W.glintU.uTime, uScale: W.glintU.uScale, uNear: W.glintU.uNear, uFar: W.glintU.uFar, uK: { value: k } };
+    const m = new THREE.ShaderMaterial({
+      uniforms: U, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+      vertexShader: [
+        'attribute vec3 pcol; attribute float psize; attribute float seed;',
+        'uniform float uTime; uniform float uScale; uniform float uNear; uniform float uFar; uniform float uK;',
+        'varying vec3 vC; varying float vA;',
+        'void main() {',
+        '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+        '  gl_Position = projectionMatrix * mv;',
+        '  float dz = max(0.3, -mv.z);',
+        '  float tw = 0.55 + 0.45 * sin(uTime * (1.2 + abs(seed) * 2.5) + seed * 50.0);',
+        '  gl_PointSize = clamp(psize * (0.8 + 0.3 * tw) * uScale / dz, 1.0, 64.0);',
+        '  vC = pcol; vA = uK * tw * (1.0 - smoothstep(uNear, uFar, dz));',
+        '}'].join('\n'),
+      fragmentShader: SOFT_DOT_FS,
+    });
+    const pts3 = new THREE.Points(g, m);
+    pts3.userData.dynamic = true; pts3.renderOrder = 4;
+    parent.add(pts3);
+    return pts3;
+  }
+
+  // ───── Частицы в воздухе вокруг камеры: пыльца, светлячки, пепел, снег, искры кристаллов ─────
+  // Одно облако точек (1 вызов отрисовки), координаты зациклены в кубе вокруг камеры прямо в шейдере.
+  const MOTES = {
+    pollen: { c1: 0xfff6c0, c2: 0xffffff, size: 0.12, fall: -0.12, sway: 0.8, tw: 0.3, add: false, day: 0.45, night: 0.12 },
+    firefly: { c1: 0xd8ff60, c2: 0xffe040, size: 0.26, fall: 0.0, sway: 1.4, tw: 1.0, add: true, day: 0.12, night: 1.0 },
+    dust: { c1: 0xd8bc94, c2: 0xb89870, size: 0.15, fall: 0.15, sway: 1.2, tw: 0.2, add: false, day: 0.4, night: 0.15 },
+    ash: { c1: 0x9a9a90, c2: 0x5a5a52, size: 0.16, fall: 0.45, sway: 0.7, tw: 0.2, add: false, day: 0.6, night: 0.35 },
+    crystal: { c1: 0x8fe6ff, c2: 0xc890ff, size: 0.2, fall: -0.18, sway: 0.6, tw: 1.0, add: true, day: 0.35, night: 0.95 },
+    snow: { c1: 0xffffff, c2: 0xe0ecff, size: 0.18, fall: 1.5, sway: 0.6, tw: 0.1, add: false, day: 0.8, night: 0.5 },
+    mine: { c1: 0x66ddff, c2: 0xb45cff, size: 0.2, fall: -0.08, sway: 0.5, tw: 1.0, add: true, day: 0.85, night: 0.85 },
+  };
+  function buildMotes(scene, quality) {
+    const n = quality === 'low' ? 0 : quality === 'high' ? 320 : 200;
+    if (!n) return;
+    const pos = new Float32Array(n * 3), sd = new Float32Array(n);
+    for (let i = 0; i < n; i++) { pos[i * 3] = Math.random(); pos[i * 3 + 1] = Math.random(); pos[i * 3 + 2] = Math.random(); sd[i] = Math.random(); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('seed', new THREE.BufferAttribute(sd, 1));
+    const U = W.moteU = {
+      uCam: { value: new THREE.Vector3() }, uBox: { value: 34 }, uTime: { value: 0 }, uScale: { value: 300 },
+      uC1: { value: new THREE.Color() }, uC2: { value: new THREE.Color() }, uFall: { value: 0 }, uSway: { value: 1 }, uTw: { value: 0 },
+      uSize: { value: 0.15 }, uAlpha: { value: 0 },
+    };
+    const m = new THREE.ShaderMaterial({
+      uniforms: U, transparent: true, depthWrite: false, fog: false,
+      vertexShader: [
+        'attribute float seed;',
+        'uniform vec3 uCam; uniform float uBox; uniform float uTime; uniform float uScale; uniform vec3 uC1; uniform vec3 uC2;',
+        'uniform float uFall; uniform float uSway; uniform float uTw; uniform float uSize; uniform float uAlpha;',
+        'varying vec3 vC; varying float vA;',
+        'void main() {',
+        '  vec3 p = position * uBox;',
+        '  p.y -= uFall * uTime * (0.6 + seed * 0.8);',
+        '  p.x += sin(uTime * 0.7 + seed * 40.0) * uSway; p.z += cos(uTime * 0.53 + seed * 23.0) * uSway;',
+        '  vec3 o = uCam - vec3(uBox * 0.5);',
+        '  p = mod(p - o, uBox) + o;',
+        '  vec4 mv = modelViewMatrix * vec4(p, 1.0);',
+        '  gl_Position = projectionMatrix * mv;',
+        '  float dz = max(0.5, -mv.z);',
+        '  float tw = mix(1.0, 0.5 + 0.5 * sin(uTime * (2.0 + seed * 3.0) + seed * 60.0), uTw);',
+        '  gl_PointSize = clamp(uSize * uScale / dz, 1.0, 20.0);',
+        '  vC = mix(uC1, uC2, fract(seed * 7.13));',
+        '  float edge = 1.0 - smoothstep(uBox * 0.32, uBox * 0.5, length(p - uCam));',
+        '  vA = uAlpha * tw * edge;',
+        '}'].join('\n'),
+      fragmentShader: SOFT_DOT_FS,
+    });
+    const pts = new THREE.Points(g, m);
+    pts.frustumCulled = false; pts.renderOrder = 5; pts.userData.dynamic = true; pts.visible = false;
+    scene.add(pts);
+    W.motes = pts; W.moteMode = null; W.moteA = 0;
+  }
+  function setMoteMode(id) {
+    const M = MOTES[id], U = W.moteU;
+    W.moteMode = id;
+    U.uC1.value.setHex(M.c1); U.uC2.value.setHex(M.c2);
+    U.uFall.value = M.fall; U.uSway.value = M.sway; U.uTw.value = M.tw; U.uSize.value = M.size;
+    W.motes.material.blending = M.add ? THREE.AdditiveBlending : THREE.NormalBlending;
+  }
+
+  // ───── Атмосфера зон: туман, небо, свет, день/ночь ─────
+  // fd/fn — туман днём/ночью, near/far — доли дальности обзора, top — зенит днём, hemi/gnd — небесный/наземный
+  // рассеянный свет, sun — цвет солнца, sk/hk — сила солнца/рассеянного, mote — частицы в воздухе.
+  const ATMOS = {
+    meadow: { fd: 0xc4dcea, fn: 0x16223c, near: 0.36, far: 1.0, top: 0x3a7ccc, hemi: 0xdde8ff, gnd: 0x4a4030, sun: 0xfff2dd, sk: 1.0, hk: 1.0, mote: 'pollen' },
+    village: { fd: 0xcfe0e6, fn: 0x1a2240, near: 0.38, far: 1.0, top: 0x3a80d0, hemi: 0xe6ecff, gnd: 0x5a4a32, sun: 0xfff0d8, sk: 1.0, hk: 1.0, mote: 'pollen' },
+    forest: { fd: 0x98b89c, fn: 0x0b1915, near: 0.16, far: 0.78, top: 0x4a8ab8, hemi: 0xc4ecc8, gnd: 0x2a3a1c, sun: 0xfff0c0, sk: 0.85, hk: 0.95, mote: 'firefly' },
+    camp: { fd: 0xd8bc98, fn: 0x1e1610, near: 0.28, far: 0.9, top: 0x5a88c0, hemi: 0xffe4c8, gnd: 0x5a3a20, sun: 0xffd8a0, sk: 1.05, hk: 0.95, mote: 'dust' },
+    marsh: { fd: 0x8a9282, fn: 0x10140f, near: 0.06, far: 0.56, top: 0x6a7a80, hemi: 0xb8c4b0, gnd: 0x34362a, sun: 0xd8dcc0, sk: 0.6, hk: 0.9, mote: 'ash' },
+    hills: { fd: 0xb0ccf0, fn: 0x121334, near: 0.3, far: 1.0, top: 0x4a6ed8, hemi: 0xd4e0ff, gnd: 0x4a4a6a, sun: 0xf4f4ff, sk: 1.0, hk: 1.0, mote: 'crystal' },
+    pass: { fd: 0xdfe8f2, fn: 0x182032, near: 0.14, far: 0.72, top: 0x6a90c8, hemi: 0xeef4ff, gnd: 0x8a90a0, sun: 0xeef4ff, sk: 0.9, hk: 1.1, mote: 'snow' },
+  };
+  const MINE_ATM = { fog: 0x0d0b1a, near: 7, far: 56, hemi: 0x6474c0, hk: 0.58, gnd: 0x1c1228, sun: 0x8a70ff, sk: 0.14 };
+  const ATC = {};
+  for (const id in ATMOS) {
+    const a = ATMOS[id];
+    ATC[id] = { fd: new THREE.Color(a.fd), fn: new THREE.Color(a.fn), top: new THREE.Color(a.top), hemi: new THREE.Color(a.hemi), gnd: new THREE.Color(a.gnd), sun: new THREE.Color(a.sun) };
+  }
+  const SKYC = { nightTop: new THREE.Color(0x060a1c), duskTop: new THREE.Color(0x4a4a8a), duskHor: new THREE.Color(0xe8a070), moon: new THREE.Color(0x7a88c0), duskSun: new THREE.Color(0xff9c66) };
+  const AT = { ready: false, dungeon: null, fog: new THREE.Color(), top: new THREE.Color(), hemi: new THREE.Color(), gnd: new THREE.Color(), sun: new THREE.Color(), near: 60, far: 160, hk: 1, sk: 1, hI: 0.8, sI: 0.9 };
+  const TG = { fog: new THREE.Color(), top: new THREE.Color(), hemi: new THREE.Color(), gnd: new THREE.Color(), sun: new THREE.Color(), near: 0, far: 0, hI: 0, sI: 0 };
+  const SUM = { fd: new THREE.Color(), fn: new THREE.Color(), top: new THREE.Color(), hemi: new THREE.Color(), gnd: new THREE.Color(), sun: new THREE.Color() };
+  const tC = new THREE.Color(), sunV = new THREE.Vector3();
+  W.ATMOS = ATMOS;
+  function addScaled(dst, src, k) { dst.r += src.r * k; dst.g += src.g * k; dst.b += src.b * k; }
+
+  // Вызывается из game.js каждый кадр. o: { dt, scene, renderer, hemi, sun, camera, player, dungeon, dayT, viewDist, center }.
+  // Возвращает «дневность» 0..1 (для выбора музыки).
+  W.updateAtmos = function (o) {
+    const dt = o.dt || 0, scene = o.scene, cam = o.camera, c = o.center || cam.position;
+    const h = o.dayT * 24;
+    const el = Math.sin((h - 6) / 12 * Math.PI);
+    const day = V.clamp(el * 1.6 + 0.35, 0, 1);
+    const dusk = V.clamp(1 - Math.abs(el) * 3.5, 0, 1);
+    const night = 1 - day;
+    const snap = !AT.ready || AT.dungeon !== o.dungeon;
+    AT.ready = true; AT.dungeon = o.dungeon;
+    let w = null, moteId = 'mine', moteK = 1;
+    if (o.dungeon) {
+      TG.fog.setHex(MINE_ATM.fog); TG.top.copy(TG.fog); TG.hemi.setHex(MINE_ATM.hemi); TG.gnd.setHex(MINE_ATM.gnd); TG.sun.setHex(MINE_ATM.sun);
+      TG.near = MINE_ATM.near; TG.far = MINE_ATM.far; TG.hI = MINE_ATM.hk; TG.sI = MINE_ATM.sk;
+    } else {
+      w = zoneWeights(c.x, c.z);
+      for (const k in SUM) SUM[k].setRGB(0, 0, 0);
+      let near = 0, far = 0, sk = 0, hk = 0, best = 0;
+      for (const id of ZW) {
+        const k = w[id]; if (k < 0.001) continue;
+        const a = ATMOS[id], ac = ATC[id];
+        addScaled(SUM.fd, ac.fd, k); addScaled(SUM.fn, ac.fn, k); addScaled(SUM.top, ac.top, k);
+        addScaled(SUM.hemi, ac.hemi, k); addScaled(SUM.gnd, ac.gnd, k); addScaled(SUM.sun, ac.sun, k);
+        near += a.near * k; far += a.far * k; sk += a.sk * k; hk += a.hk * k;
+        if (k > best) { best = k; moteId = a.mote; }
+      }
+      TG.fog.copy(SUM.fn).lerp(SUM.fd, day).lerp(SKYC.duskHor, dusk * 0.5);
+      TG.top.copy(SKYC.nightTop).lerp(SUM.fn, 0.25).lerp(SUM.top, day).lerp(SKYC.duskTop, dusk * 0.5);
+      TG.hemi.copy(SKYC.moon).lerp(SUM.hemi, day);
+      TG.gnd.copy(SUM.gnd).multiplyScalar(0.45 + 0.55 * day);
+      TG.sun.copy(SKYC.moon).lerp(SUM.sun, day).lerp(SKYC.duskSun, dusk * 0.55);
+      TG.near = o.viewDist * near * (0.75 + 0.25 * day);
+      TG.far = o.viewDist * far * (0.8 + 0.2 * day);
+      TG.hI = (0.36 + 0.52 * day) * hk;
+      TG.sI = (0.12 + 0.8 * day) * sk;
+      const M = MOTES[moteId];
+      moteK = M.night + (M.day - M.night) * day;
+    }
+    // плавный переход между зонами (резкий — при входе/выходе из подземелья)
+    const k = snap ? 1 : 1 - Math.exp(-dt * 1.4);
+    AT.fog.lerp(TG.fog, k); AT.top.lerp(TG.top, k); AT.hemi.lerp(TG.hemi, k); AT.gnd.lerp(TG.gnd, k); AT.sun.lerp(TG.sun, k);
+    if (snap) { AT.fog.copy(TG.fog); AT.top.copy(TG.top); AT.hemi.copy(TG.hemi); AT.gnd.copy(TG.gnd); AT.sun.copy(TG.sun); }
+    AT.near += (TG.near - AT.near) * k; AT.far += (TG.far - AT.far) * k; AT.hI += (TG.hI - AT.hI) * k; AT.sI += (TG.sI - AT.sI) * k;
+    // применить
+    scene.fog.color.copy(AT.fog); scene.fog.near = AT.near; scene.fog.far = AT.far;
+    o.renderer.setClearColor(AT.fog);
+    o.hemi.color.copy(AT.hemi); o.hemi.groundColor.copy(AT.gnd); o.hemi.intensity = AT.hI;
+    o.sun.color.copy(AT.sun); o.sun.intensity = AT.sI;
+    const sa = (h - 6) / 12 * Math.PI;
+    if (o.dungeon) o.sun.position.set(c.x + 30, c.y + 80, c.z + 20);
+    else o.sun.position.set(c.x + Math.cos(sa) * 80, c.y + Math.max(20, Math.abs(Math.sin(sa)) * 110), c.z + 40);
+    o.sun.target.position.copy(c);
+    // небо
+    const U = W.skyU;
+    U.top.value.copy(AT.top); U.horizon.value.copy(AT.fog); U.bottom.value.copy(AT.fog).multiplyScalar(0.7);
+    sunV.set(Math.cos(sa) * 80, Math.sin(sa) * 110, 40).normalize();
+    U.sunDir.value.copy(sunV); U.moonDir.value.copy(sunV).negate();
+    tC.copy(AT.sun); U.sunCol.value.copy(tC).multiplyScalar(V.clamp(sunV.y * 4 + 0.3, 0, 1) * (w ? 1 - w.marsh * 0.6 : 1));
+    U.moonK.value = night * (w ? 1 - w.marsh * 0.7 : 1);
+    W.stars.material.opacity = V.clamp(1 - day * 1.6, 0, 1) * (w ? 1 - w.marsh * 0.7 - w.forest * 0.2 : 1);
+    W.sky.position.copy(cam.position); W.stars.position.copy(cam.position);
+    // вода
+    if (W.waterU) {
+      const WU = W.waterU;
+      WU.uSkyTop.value.copy(AT.top); WU.uSkyHor.value.copy(AT.fog);
+      if (sunV.y > 0) WU.uSunDir.value.copy(sunV); else WU.uSunDir.value.copy(sunV).negate();
+      WU.uSunCol.value.copy(AT.sun).multiplyScalar(sunV.y > 0 ? Math.min(1, AT.sI * 1.2) : 0.35 * night);
+      WU.uAmb.value.copy(AT.hemi).multiplyScalar(AT.hI);
+      WU.uFogCol.value.copy(AT.fog); WU.uFogNear.value = AT.near; WU.uFogFar.value = AT.far;
+      updateWater(cam, W.time || 0);
+    }
+    // точки: масштаб, туман, время
+    const sc = (o.renderer.domElement.height || 360) * 0.5 * cam.projectionMatrix.elements[5];
+    W.glintU.uScale.value = sc; W.glintU.uNear.value = AT.near * 0.5; W.glintU.uFar.value = AT.far;
+    W.glintU.uTime.value = (W.time || 0) % 1000;
+    if (W.hillGlints) W.hillGlints.material.uniforms.uK.value = 0.3 + 0.7 * night;
+    if (W.motes) {
+      const MU = W.moteU;
+      if (W.moteMode !== moteId) {
+        W.moteA = Math.max(0, W.moteA - dt * 1.5);
+        if (W.moteA <= 0.01 || !W.moteMode) setMoteMode(moteId);
+      } else W.moteA += (moteK - W.moteA) * Math.min(1, dt * 1.2);
+      MU.uAlpha.value = W.moteA; MU.uScale.value = sc; MU.uTime.value = (W.time || 0) % 1000;
+      MU.uCam.value.copy(cam.position);
+      W.motes.visible = W.moteA > 0.01;
+    }
+    // мир вне подземелья не рисуем, пока мы в шахте
+    if (W._worldOnlyDungeon !== o.dungeon) {
+      W._worldOnlyDungeon = o.dungeon;
+      for (const m of W.worldOnly) m.visible = !o.dungeon;
+    }
+    return o.dungeon ? 0 : day;
+  };
+
   // ───── Анимация окружения ─────
   W.update = function (dt, t) {
+    W.time = (W.time || 0) + dt;
     for (const a of W.anim) {
       if (a.type === 'fire') {
         const s = 0.85 + Math.sin(t * 13 + a.mesh.id) * 0.1 + Math.sin(t * 7.3) * 0.08;
