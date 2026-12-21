@@ -14,10 +14,21 @@
     document.body.addEventListener('click', onAct);
     buildActionBar();
   };
+  // Базовый размер шрифта (rem) от размера экрана; настройка «Масштаб интерфейса» умножает его.
   UI.resize = function () {
     const h = window.innerHeight, w = window.innerWidth;
-    const fs = V.clamp(Math.min(h / 36, w / 64), 9, 18);
-    document.documentElement.style.fontSize = fs + 'px';
+    const sc = V.clamp(+V.settings.uiScale || 1, 0.7, 1.5);
+    const base = V.clamp(Math.min(h / 34, w / 62), 11, 22);
+    // уменьшение — не мельче 10 px; увеличение ограничено размером экрана, чтобы HUD помещался без наложений
+    const fs = sc <= 1 ? Math.max(10, base * sc) : Math.max(base, Math.min(base * sc, h / 27, w / 54));
+    document.documentElement.style.fontSize = fs.toFixed(2) + 'px';
+    UI.hideTip();
+    trackerDirty = true;
+  };
+  // отступы безопасной зоны (вырезы экрана) в пикселях
+  UI.safe = function () {
+    const r = $('saprobe').getBoundingClientRect();
+    return { l: r.left, t: r.top, r: window.innerWidth - r.right, b: window.innerHeight - r.bottom };
   };
 
   function onAct(e) {
@@ -59,7 +70,11 @@
       case 'menu-resume': UI.closeWin(); break;
       case 'menu-save': G.save(true); break;
       case 'menu-exit': G.save(false); UI.closeWin(); G.toMainMenu(); break;
-      case 'set': G.setSetting(arg, arg2); renderWin(); break;
+      case 'set': G.setSetting(arg, arg2); if (arg === 'uiScale') UI.resize(); renderWin(); break;
+      case 'tut-skip': tutEnd(true); break;
+      case 'tut-restart': UI.restartTutorial(); renderWin(); break;
+      case 'q-map': UI.openWin('map', { q: arg }); break;
+      case 'q-back': UI.openWin('quests', { sel: arg }); break;
       case 'reset-save': if (el.dataset.confirm === '1') { G.wipeSave(); UI.closeWin(); G.toMainMenu(); } else { el.dataset.confirm = '1'; el.textContent = 'Точно? Нажмите ещё раз'; } break;
       case 'respawn': G.respawn(); break;
       case 'track': UI.openWin('quests', { sel: arg }); break;
@@ -70,6 +85,7 @@
   // ───────────── Экраны ─────────────
   UI.showScreen = function (name) {
     for (const s of ['menu', 'create', 'hud']) $(s).classList.toggle('hidden', s !== name);
+    UI.hideTip();
     if (name !== 'hud') UI.closeWin();
   };
 
@@ -93,7 +109,8 @@
     el.className = 'logline ' + (cls || '');
     el.innerHTML = msg;
     const L = $('log'); L.appendChild(el);
-    while (L.children.length > 6) L.removeChild(L.firstChild);
+    const maxLines = window.innerHeight < 420 ? 4 : 6;
+    while (L.children.length > maxLines) L.removeChild(L.firstChild);
     setTimeout(() => el.classList.add('fade'), 7000);
     setTimeout(() => el.remove(), 8500);
   };
@@ -255,7 +272,7 @@
       }
       let fc = t.kind === 'npc' || t.kind === 'pet' ? 'friendly' : t.faction;
       if (t.faction === 'neutral' && t.ai && t.ai.state === 'combat') fc = 'hostile';
-      tf.className = 'f-' + fc + (t.dead ? ' dead' : '');
+      tf.className = 'frame f-' + fc + (t.dead ? ' dead' : '');
       const diff = t.level - p.level;
       $('tlvl').className = t.kind === 'npc' ? '' : diff >= 3 ? 'lv-red' : diff >= 1 ? 'lv-orange' : diff >= -2 ? 'lv-yellow' : diff >= -4 ? 'lv-green' : 'lv-grey';
       bar($('thp'), t.hp, t.maxHp, t.dead ? 'Мёртв' : t.kind === 'npc' ? '' : Math.round(t.hp / t.maxHp * 100) + '%');
@@ -265,7 +282,7 @@
     }
     // свой каст
     const c = p.cast, cb2 = $('castbar');
-    if (c && c.ab.name !== 'Сбор' || (c && c.ab.name === 'Сбор')) {
+    if (c) {
       cb2.classList.remove('hidden');
       const k = c.channel ? 1 - (V.T - c.start) / c.total : (V.T - c.start) / c.total;
       bar(cb2, k, 1, c.ab.name);
@@ -330,18 +347,29 @@
   // ───────────── Трекер заданий ─────────────
   UI.refreshTracker = function () { trackerDirty = true; };
   function updateTracker() {
-    if (!trackerDirty) return;
-    trackerDirty = false;
-    const G = V.Game, p = G.player;
-    const act = Object.keys(p.quests.active);
-    const html = act.slice(0, 4).map((qid) => {
-      const q = V.QUESTS[qid];
-      const prog = G.questProgress(qid);
-      const ready = G.questState(qid) === 'ready';
-      return `<div class="tq" data-act="track" data-arg="${qid}"><div class="tqn ${ready ? 'ready' : ''}">${ready ? '✔ ' : ''}${V.esc(q.name)}</div>` +
-        (ready ? `<div class="tqo">Вернитесь: ${V.esc(V.NPCS[q.turnIn].name)}</div>` : prog.map((o) => `<div class="tqo ${o.have >= o.need ? 'done' : ''}">${V.esc(o.label)}: ${Math.min(o.have, o.need)}/${o.need}</div>`).join('')) + '</div>';
-    }).join('');
-    $('tracker').innerHTML = html || '<div class="tq dim">Нет активных заданий.<br>Ищите <b class="qa">!</b> над головами жителей.</div>';
+    const tr = $('tracker');
+    if (trackerDirty) {
+      trackerDirty = false;
+      const G = V.Game, p = G.player;
+      const act = Object.keys(p.quests.active);
+      // на низком экране — коротко: название и первая невыполненная цель
+      const compact = window.innerHeight < 430;
+      const html = act.slice(0, compact ? 3 : 4).map((qid) => {
+        const q = V.QUESTS[qid];
+        const prog = G.questProgress(qid);
+        const ready = G.questState(qid) === 'ready';
+        let objs;
+        if (ready) objs = `<div class="tqo">Вернитесь: ${V.esc(V.NPCS[q.turnIn].name)}</div>`;
+        else {
+          const list = compact ? prog.filter((o) => o.have < o.need).slice(0, 1) : prog;
+          objs = list.map((o) => `<div class="tqo ${o.have >= o.need ? 'done' : ''}">${V.esc(o.label)}: ${Math.min(o.have, o.need)}/${o.need}</div>`).join('');
+        }
+        return `<div class="tq" data-act="track" data-arg="${qid}"><div class="tqn ${ready ? 'ready' : ''}">${ready ? '✔ ' : ''}${V.esc(q.name)}</div>${objs}</div>`;
+      }).join('');
+      tr.innerHTML = html || '<div class="tq dim">Нет активных заданий.<br>Ищите <b class="qa">!</b> над головами жителей.</div>';
+    }
+    // если трекер не помещается (мало места или открыто предложение предмета) — плавно обрезаем низ
+    tr.classList.toggle('clip', tr.scrollHeight > tr.clientHeight + 2);
   }
 
   // ───────────── Миникарта ─────────────
@@ -417,6 +445,7 @@
       if (winName && ['dialog', 'quests', 'char', 'vendor', 'craft'].indexOf(winName) < 0) { /* статичные окна */ }
     }
     if (V.settings.fps) $('fps').textContent = G.fps + ' к/с';
+    tutUpdate(dt, p);
   };
 
   // ───────────── Окна ─────────────
@@ -425,12 +454,17 @@
   UI.openWin = function (name, arg) {
     winName = name; winArg = arg || {};
     if (name === 'quest') UI.choiceIdx = null;
+    if (name === 'dialog') UI.tutNote('talk');
+    if (name === 'quests') UI.tutNote('quests');
+    UI.hideTip();
     $('win').classList.remove('hidden');
+    $('wbody').scrollTop = 0;
     renderWin();
   };
   UI.closeWin = function () {
     winName = null; winArg = null;
     $('win').classList.add('hidden');
+    UI.hideTip();
     UI.closeItemPop();
     if (V.Game.onWinClosed) V.Game.onWinClosed();
   };
@@ -517,7 +551,7 @@
         prog.map((o) => `<div class="qobj ${o.have >= o.need ? 'done' : ''}">• ${V.esc(o.label)}: ${Math.min(o.have, o.need)}/${o.need}</div>`).join('') +
         `<div class="qobj">Сдать: ${V.esc(V.NPCS[q.turnIn].name)}</div>` +
         `<h4>Награда</h4><div>${q.rew.xp} опыта · ${goldTxt(q.rew.gold || 0)}${q.rew.choice ? ' · предмет на выбор' : ''}</div>` +
-        `<div class="row"><button class="danger" data-act="q-abandon" data-arg="${sel}">Отказаться</button></div>`;
+        `<div class="row"><button data-act="q-map" data-arg="${sel}">🗺 На карте</button><button class="danger" data-act="q-abandon" data-arg="${sel}">Отказаться</button></div>`;
     }
     const done = p.quests.done.length;
     return { title: `Журнал заданий <small>(выполнено: ${done} из ${V.QUEST_ORDER.length})</small>`, body: `<div class="cols"><div class="col qlist">${list}</div><div class="col qdet">${det}</div></div>` };
@@ -543,8 +577,7 @@
       body = '<div class="ablist">' + cls.abilities.map((id) => {
         const ab = V.ABILITIES[id];
         const known = p.level >= ab.lvl;
-        const cost = V.Combat.abCost(p, ab);
-        const info = [cost ? cost + ' ' + cls.resName.toLowerCase() : '', ab.cast ? 'произнесение ' + V.Combat.castTime(p, ab).toFixed(1) + ' с' : (ab.channel ? 'поток ' + ab.channel + ' с' : 'мгновенно'), V.Combat.cdOf(p, ab) ? 'восст. ' + V.Combat.cdOf(p, ab) + ' с' : '', ab.range && ab.range !== 'melee' ? ab.range + ' м' : (ab.range === 'melee' ? 'ближний бой' : '')].filter(Boolean).join(' · ');
+        const info = abMeta(p, ab);
         return `<div class="abrow ${known ? '' : 'locked'}"><div class="abi">${ab.icon}</div><div><b>${ab.name}</b> <small>${known ? '' : '(с ' + ab.lvl + ' ур.)'}</small><div class="tt-dim">${info}</div><div>${ab.desc ? ab.desc(p) : ''}</div></div></div>`;
       }).join('') + '</div>';
     }
@@ -552,14 +585,28 @@
   };
 
   // ── Карта мира ──
-  WINS.map = function () {
+  WINS.map = function (a) {
+    const q = a.q && V.QUESTS[a.q] && G().player.quests.active[a.q] ? a.q : null;
+    const qinfo = q ? `<div class="mq">◎ ${V.esc(V.QUESTS[q].name)}</div><div class="tt-dim">${G().questState(q) === 'ready' ? 'Сдайте задание: ' + V.esc(V.NPCS[V.QUESTS[q].turnIn].name) : 'Голубые круги — где искать цели'}</div><button data-act="q-back" data-arg="${q}">← К заданию</button>` : '';
     return {
-      title: 'Карта Вельморы',
-      body: '<div class="mapwrap"><canvas id="bigmap" width="512" height="512"></canvas><div class="maplegend"><b>Обозначения</b><div><span class="qa">!</span> новое задание</div><div><span class="qa">?</span> задание выполнено</div><div><i class="lg" style="background:#fff"></i> вы</div><div><i class="lg" style="background:#ff44ff"></i> элита / босс</div><div><i class="lg" style="background:#ffcc66"></i> цели заданий</div><div><i class="lg" style="background:#66ddff;border-radius:50%"></i> вход в шахту</div></div></div>',
-      after: drawBigMap,
+      title: q ? 'Карта: ' + V.esc(V.QUESTS[q].name) : 'Карта Вельморы',
+      body: `<div class="mapwrap"><canvas id="bigmap" width="512" height="512"></canvas><div class="maplegend">${qinfo}<b>Обозначения</b><div><span class="qa">!</span> новое задание</div><div><span class="qa">?</span> задание выполнено</div><div><i class="lg" style="background:#fff"></i> вы</div><div><i class="lg" style="background:#ff44ff"></i> элита / босс</div><div><i class="lg" style="background:#ffcc66"></i> цели заданий</div><div><i class="lg" style="background:#66ddff;border-radius:50%"></i> вход в шахту</div></div></div>`,
+      after: () => drawBigMap(q),
     };
   };
-  function drawBigMap() {
+  // где на карте искать цели задания: [x, z, радиус]
+  function questPoints(qid) {
+    const pts = [];
+    if (G().questState(qid) === 'ready') { const n = V.NPCS[V.QUESTS[qid].turnIn]; pts.push([n.x, n.z, 6]); return pts; }
+    for (const o of V.QUESTS[qid].obj) {
+      if (o.type === 'kill') for (const s of V.SPAWNS) if (o.mob.includes(s[0])) pts.push([s[1], s[2], Math.max(10, s[3])]);
+      if (o.type === 'gather' || o.type === 'interact') for (const s of V.NODE_SPAWNS) if (V.NODES[s[0]].item === o.item) pts.push([s[1], s[2], s[3]]);
+      if (o.type === 'collect') for (const s of V.SPAWNS) { const d = V.MOBS[s[0]]; if (d.questDrop && d.questDrop.item === o.item) pts.push([s[1], s[2], Math.max(10, s[3])]); }
+      if (o.type === 'talk') { const n = V.NPCS[o.npc]; pts.push([n.x, n.z, 6]); }
+    }
+    return pts;
+  }
+  function drawBigMap(selQ) {
     const cv = $('bigmap'); if (!cv) return;
     const g = cv.getContext('2d'), N = cv.width, W = V.World, p = G().player;
     const dun = W.inDungeon(p.pos);
@@ -574,17 +621,23 @@
         g.font = '12px sans-serif'; g.fillStyle = '#ddd'; g.fillText('ур. ' + Z.lvl, x, y + 14);
       }
       // цели активных заданий
-      g.fillStyle = 'rgba(255,204,102,0.28)'; g.strokeStyle = '#ffcc66';
+      g.fillStyle = 'rgba(255,204,102,0.28)'; g.strokeStyle = '#ffcc66'; g.lineWidth = 1;
       for (const qid in p.quests.active) {
-        if (G().questState(qid) === 'ready') continue;
-        for (const o of V.QUESTS[qid].obj) {
-          const pts = [];
-          if (o.type === 'kill') for (const s of V.SPAWNS) if (o.mob.includes(s[0])) pts.push([s[1], s[2], Math.max(10, s[3])]);
-          if (o.type === 'gather' || o.type === 'interact') for (const s of V.NODE_SPAWNS) if (V.NODES[s[0]].item === o.item) pts.push([s[1], s[2], s[3]]);
-          if (o.type === 'collect') for (const s of V.SPAWNS) { const d = V.MOBS[s[0]]; if (d.questDrop && d.questDrop.item === o.item) pts.push([s[1], s[2], Math.max(10, s[3])]); }
-          if (o.type === 'talk') { const n = V.NPCS[o.npc]; pts.push([n.x, n.z, 6]); }
-          for (const [x, z, r] of pts) { const [a, b] = px(x, z); g.beginPath(); g.arc(a, b, r / 440 * N, 0, 7); g.fill(); g.stroke(); }
+        if (qid === selQ || G().questState(qid) === 'ready') continue;
+        for (const [x, z, r] of questPoints(qid)) { const [a, b] = px(x, z); g.beginPath(); g.arc(a, b, r / 440 * N, 0, 7); g.fill(); g.stroke(); }
+      }
+      // выбранное задание — яркие круги с меткой
+      if (selQ) {
+        const pts = questPoints(selQ);
+        g.fillStyle = 'rgba(110,230,255,0.33)'; g.strokeStyle = '#7fe8ff'; g.lineWidth = 3;
+        for (const [x, z, r] of pts) { const [a, b] = px(x, z); g.beginPath(); g.arc(a, b, Math.max(9, r / 440 * N), 0, 7); g.fill(); g.stroke(); }
+        if (pts.length) {
+          const [a, b] = px(pts[0][0], pts[0][1]);
+          g.font = 'bold 15px Georgia, serif'; g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.fillStyle = '#bff4ff';
+          const t = V.QUESTS[selQ].name; const y = b - Math.max(12, pts[0][2] / 440 * N) - 6;
+          g.strokeText(t, a, y); g.fillText(t, a, y);
         }
+        g.lineWidth = 1;
       }
     }
     for (const id in V.NPCS) {
@@ -619,6 +672,7 @@
     const opt = (key, val, label) => `<button class="${String(s[key]) === String(val) ? 'on' : ''}" data-act="set" data-arg="${key}" data-arg2="${val}">${label}</button>`;
     const vol = (key) => [0, 0.25, 0.5, 0.75, 1].map((v) => opt(key, v, Math.round(v * 100) + '%')).join('');
     return { title: 'Настройки', body: `<div class="settings">
+      <div class="srow"><span>Масштаб интерфейса</span><div>${[0.85, 1, 1.15, 1.3].map((v) => opt('uiScale', v, Math.round(v * 100) + '%')).join('')}</div></div>
       <div class="srow"><span>Графика</span><div>${opt('quality', 'low', 'Низкая')}${opt('quality', 'medium', 'Средняя')}${opt('quality', 'high', 'Высокая')}</div></div>
       <div class="srow"><span>Музыка</span><div>${vol('music')}</div></div>
       <div class="srow"><span>Звуки</span><div>${vol('sfx')}</div></div>
@@ -626,6 +680,7 @@
       <div class="srow"><span>Автоподход к цели</span><div>${opt('autoApproach', true, 'Вкл')}${opt('autoApproach', false, 'Выкл')}</div></div>
       <div class="srow"><span>Вибрация</span><div>${opt('vibro', true, 'Вкл')}${opt('vibro', false, 'Выкл')}</div></div>
       <div class="srow"><span>Счётчик кадров</span><div>${opt('fps', true, 'Вкл')}${opt('fps', false, 'Выкл')}</div></div>
+      <div class="srow"><span>Обучение <small>${tut.on ? '(идёт)' : s.tutorialDone ? '(пройдено)' : ''}</small></span><div><button data-act="tut-restart">Пройти заново</button></div></div>
       <div class="srow"><span>Прогресс</span><div><button class="danger" data-act="reset-save">Удалить сохранение</button></div></div>
       <div class="hint">Качество «Низкая» отключает траву и тени и снижает разрешение — для слабых телефонов. Смена качества полностью применится после перезапуска.</div>
       <div class="row"><button data-act="win" data-arg="menu">← Назад</button></div></div>` };
@@ -635,7 +690,9 @@
       <h4>Управление на телефоне</h4>
       <p>• <b>Левая половина экрана</b> — виртуальный джойстик. • <b>Правая половина</b> — проведите пальцем, чтобы вращать камеру, двумя пальцами — приблизить/отдалить.<br>
       • <b>Нажмите на врага</b>, чтобы выбрать его целью, затем жмите кнопки способностей. Если враг далеко, герой сам подбежит к нему (можно отключить в настройках).<br>
-      • 🎯 — следующая цель, ⤒ — прыжок, 🧪 — лучшее зелье, 🐎 — скакун, кнопка рядом с NPC/травой — взаимодействие.</p>
+      • 🎯 — следующая цель, ⤒ — прыжок, 🧪 — лучшее зелье, 🐎 — скакун, кнопка рядом с NPC/травой — взаимодействие.<br>
+      • <b>Удерживайте</b> кнопку способности или предмет в сумке — появится подсказка (способность при этом не применится).<br>
+      • Нажмите на задание в списке справа, чтобы открыть его в журнале и посмотреть цели на карте.</p>
       <h4>Клавиатура (ПК)</h4>
       <p>WASD / стрелки — движение, мышь — камера, колесо — зум, 1–8 — способности, 9 — зелье, Tab — цель, Пробел — прыжок, F — взаимодействие, C — персонаж, L — задания, N — таланты, M — карта, Esc — меню.</p>
       <h4>Советы</h4>
@@ -728,6 +785,135 @@
       <p class="tt-dim">Мир, персонажи, графика (процедурные low-poly модели) и музыка (генеративная) созданы специально для этой игры. Движок рендеринга — three.js (лицензия MIT).</p>
       <div class="row"><button data-act="close">Закрыть</button></div></div>` };
   };
+
+  // ───────────── Подсказки по долгому нажатию ─────────────
+  const RES_GEN = { 'Ярость': 'ярости', 'Мана': 'маны', 'Концентрация': 'концентрации', 'Энергия': 'энергии' };
+  const secTxt = (n) => (n >= 60 && n % 60 === 0 ? (n / 60) + ' мин' : (Math.round(n * 10) / 10).toString().replace('.', ',') + ' с');
+  function abMeta(p, ab) {
+    const C = V.Combat, cls = V.CLASSES[p.cls];
+    const res = RES_GEN[cls.resName] || cls.resName.toLowerCase();
+    const cost = C.abCost(p, ab), cd = C.cdOf(p, ab);
+    const ct = ab.cast || ab.castf ? C.castTime(p, ab) : 0;
+    return [
+      cost ? cost + ' ' + res : (ab.gain ? '+' + ab.gain + ' ' + res : ''),
+      ct ? 'произнесение ' + secTxt(ct) : ab.channel ? 'поток ' + secTxt(ab.channel) : 'мгновенно',
+      cd ? 'восстановление ' + secTxt(cd) : '',
+      ab.range === 'melee' ? 'ближний бой' : ab.range ? 'до ' + ab.range + ' м' : '',
+    ].filter(Boolean).join(' · ');
+  }
+  UI.abilityTip = function (id) {
+    const p = G().player, ab = V.ABILITIES[id];
+    if (!p || !ab) return '';
+    let warn = '';
+    const left = (p.cds[id] || 0) - V.T;
+    if (left > 0.5) warn = 'Будет готово через ' + secTxt(Math.ceil(left));
+    else if (V.Combat.abCost(p, ab) > p.res) warn = 'Не хватает: ' + (RES_GEN[V.CLASSES[p.cls].resName] || 'ресурса');
+    return `<div class="tip-h"><span class="ic">${ab.icon}</span>${V.esc(ab.name)}</div><div class="tip-meta">${abMeta(p, ab)}${ab.offGcd ? ' · без общего восстановления' : ''}</div>` +
+      `<div>${ab.desc ? ab.desc(p) : ''}</div>${warn ? '<div class="tip-warn">' + warn + '</div>' : ''}`;
+  };
+  UI.itemTip = function (ref) {
+    const p = G().player;
+    const it = ref.gear ? p.gear[ref.gear] : ref.item || p.bag[ref.bag];
+    if (!it) return '';
+    return V.Items.tooltip(it, p, { equipped: !!ref.gear });
+  };
+  UI.potionTip = function () {
+    const pot = V.Game.bestPotion();
+    return pot ? UI.itemTip({ item: pot }) : '<div class="tip-h"><span class="ic">🧪</span>Зелье</div><div class="tip-meta">В сумке нет зелий. Купите их у Торговки Эльзы или сварите у алхимика.</div>';
+  };
+  // показать подсказку рядом с элементом: над ним, а если не помещается — под ним
+  UI.showTip = function (html, anchor) {
+    const el = $('tip');
+    el.innerHTML = html;
+    el.classList.remove('hidden');
+    const a = anchor.getBoundingClientRect(), sa = UI.safe();
+    const w = el.offsetWidth, h = el.offsetHeight, W = window.innerWidth, H = window.innerHeight, m = 6;
+    const x = V.clamp(a.left + a.width / 2 - w / 2, sa.l + m, W - sa.r - w - m);
+    let y = a.top - h - 10;
+    if (y < sa.t + m) y = a.bottom + 10;
+    if (y + h > H - sa.b - m) y = Math.max(sa.t + m, H - sa.b - h - m);
+    el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+  };
+  UI.hideTip = function () { const el = $('tip'); if (el) el.classList.add('hidden'); };
+
+  // ───────────── Мягкое обучение ─────────────
+  // Шаги идут по порядку, но действие, выполненное раньше времени, засчитывается сразу.
+  const TUT = [
+    { id: 'move', ic: '🕹️', text: 'Коснитесь <b>левой части экрана</b> и ведите пальцем — герой пойдёт.', pc: 'Ходите клавишами <b>WASD</b> или стрелками.', gesture: 'move' },
+    { id: 'cam', ic: '🔄', text: 'Проведите пальцем по <b>правой части экрана</b>, чтобы повернуть камеру.', pc: 'Ведите мышью с зажатой кнопкой, чтобы повернуть камеру.', gesture: 'cam' },
+    { id: 'target', ic: '🎯', text: '<b>Коснитесь</b> существа или жителя, чтобы выбрать его целью. Кнопка 🎯 выберет ближайшего врага.', hl: '#btn-target' },
+    { id: 'ability', ic: '⚔️', text: 'Нажмите <b>кнопку способности</b> справа внизу. Удерживайте её, чтобы прочитать описание.', hl: '#abar' },
+    { id: 'talk', ic: '❗', text: 'Подойдите к жителю с <b class="qa">!</b> над головой и коснитесь его, чтобы поговорить.', hl: '#btn-interact' },
+    { id: 'quests', ic: '📜', text: 'Откройте <b>журнал заданий</b> кнопкой 📜 или нажмите на задание в списке справа.', hl: '#menubtns [data-open="quests"]' },
+  ];
+  const tut = { p: null, on: false, eligible: false, force: false, wait: 0, done: {}, cur: -1, next: 0, fin: 0, moveT: 0, cam0: 0 };
+  UI.tutorialActive = () => tut.on;
+  UI.tutNote = function (id) {
+    if (!tut.on || tut.done[id]) return;
+    tut.done[id] = true;
+    if (TUT[tut.cur] && TUT[tut.cur].id === id) { $('tut').classList.add('ok'); tut.next = 0.9; V.Audio.sfx('click'); }
+  };
+  UI.restartTutorial = function () {
+    G().setSetting('tutorialDone', false);
+    tutEnd(false, true);
+    tut.p = null; tut.force = true;
+  };
+  function tutHighlight(sel) {
+    document.querySelectorAll('.tut-hl').forEach((e) => e.classList.remove('tut-hl'));
+    if (sel) { const e = document.querySelector(sel); if (e) e.classList.add('tut-hl'); }
+  }
+  function tutShow() {
+    tut.cur = TUT.findIndex((s) => !tut.done[s.id]);
+    const el = $('tut'), ge = $('gesture');
+    el.classList.remove('ok');
+    if (tut.cur < 0) {
+      el.innerHTML = '<span class="tut-ic">✨</span><div class="tut-txt">Обучение пройдено! Удачи в Вельморе, ' + V.esc(G().player.name) + '.</div>';
+      tutHighlight(null); ge.className = 'hidden';
+      tut.fin = 3.5;
+      G().setSetting('tutorialDone', true);
+      return;
+    }
+    const st = TUT[tut.cur], touch = !window.matchMedia || window.matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window;
+    el.innerHTML = `<span class="tut-ic">${st.ic}</span><div class="tut-txt">${touch || !st.pc ? st.text : st.pc}</div>` +
+      `<div class="tut-foot"><span>Шаг ${tut.cur + 1} из ${TUT.length}</span><button data-act="tut-skip">Пропустить</button></div>`;
+    tutHighlight(st.hl);
+    ge.className = st.gesture && touch ? st.gesture : 'hidden';
+    if (st.id === 'cam') tut.cam0 = V.Input.camTurn || 0;
+  }
+  function tutEnd(skipped, silent) {
+    if (skipped) { G().setSetting('tutorialDone', true); if (!silent) UI.log('Обучение пропущено. Справка — в меню ⚙️.', 'sys'); }
+    tut.on = false; tut.eligible = false; tut.fin = 0;
+    const el = $('tut'); if (el) el.classList.add('hidden');
+    const ge = $('gesture'); if (ge) ge.className = 'hidden';
+    tutHighlight(null);
+  }
+  function tutUpdate(dt, p) {
+    if (tut.p !== p) {
+      if (tut.on) tutEnd(false, true);
+      tut.p = p; tut.done = {}; tut.cur = -1; tut.wait = 2.5; tut.moveT = 0; tut.next = 0;
+      tut.eligible = !V.settings.tutorialDone && (tut.force || (p.level <= 3 && p.quests.done.length === 0));
+      tut.force = false;
+    }
+    if (!tut.eligible) return;
+    const el = $('tut');
+    if (!tut.on) {
+      tut.wait -= dt;
+      if (tut.wait > 0) return;
+      tut.on = true; el.classList.remove('hidden'); tutShow();
+      return;
+    }
+    if (tut.fin > 0) {
+      tut.fin -= dt;
+      if (tut.fin < 0.5) el.classList.add('fade');
+      if (tut.fin <= 0) { el.classList.remove('fade'); tutEnd(false); }
+      return;
+    }
+    // действия игрока
+    if (V.Input.isMoving()) { tut.moveT += dt; if (tut.moveT > 0.8) UI.tutNote('move'); }
+    if ((V.Input.camTurn || 0) - tut.cam0 > 0.8) UI.tutNote('cam');
+    if (p.target && p.target !== p) UI.tutNote('target');
+    if (tut.next > 0) { tut.next -= dt; if (tut.next <= 0) tutShow(); }
+  }
 
   // предложение надеть найденный предмет получше
   let offerT = 0;
