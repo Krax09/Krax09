@@ -187,8 +187,8 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setAllowFileAccess(true);
-        s.setAllowFileAccessFromFileURLs(true);
-        s.setAllowUniversalAccessFromFileURLs(true);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
         // звук WebAudio стартует без отдельного жеста
         s.setMediaPlaybackRequiresUserGesture(false);
         // системный «крупный шрифт» не ломает вёрстку HUD

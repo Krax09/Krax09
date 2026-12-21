@@ -95,12 +95,26 @@ velmora/
 ### Сборка APK самостоятельно (Linux, Debian/Ubuntu)
 
 ```bash
-sudo apt-get install -y android-sdk-platform-23 android-sdk-build-tools aapt apksigner zipalign default-jdk-headless zip
+sudo apt-get install -y android-sdk-platform-23 android-sdk-build-tools aapt apksigner zipalign default-jdk-headless zip unzip python3-pil
 ./velmora/tools/build_apk.sh            # результат: velmora/dist/velmora.apk
 ```
 
-Чтобы подписывать сборки одним и тем же ключом и обновлять игру без переустановки, задайте свой ключ:
-`VELMORA_KEYSTORE=/путь/к/ключу.jks ./velmora/tools/build_apk.sh`. Пароль и псевдоним задаются в скрипте.
+Чтобы подписывать сборки одним и тем же ключом и обновлять игру без переустановки, задайте свой ключ
+через переменные окружения (пароли не передаются аргументами):
+
+| Переменная | Назначение |
+|---|---|
+| `VELMORA_KEYSTORE` | путь к хранилищу ключей `.jks` (по умолчанию создаётся отладочный в `build-keys/`) |
+| `VELMORA_KS_PASS`, `VELMORA_KEY_PASS` | пароли хранилища и ключа |
+| `VELMORA_KEY_ALIAS` | псевдоним ключа |
+| `VELMORA_VERSION_NAME`, `VELMORA_VERSION_CODE` | версия (по умолчанию из `V.VERSION` в `www/js/core.js`, 1.0.0 → 10000) |
+| `VELMORA_OUT` | куда положить APK |
+| `VELMORA_DEBUG=1` | отладочная сборка с доступом через `chrome://inspect` |
+
+## Команда агентов
+
+Над игрой работает команда из 50 специализированных агентов Claude Code. Их описания лежат в `.claude/agents/`,
+состав и порядок работы — в `docs/AGENTS.md`, устройство кода — в `docs/ARCHITECTURE.md`.
 
 ## Лицензии
 
