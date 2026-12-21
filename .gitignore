@@ -8,3 +8,6 @@ config.yaml
 # Вельмора: промежуточная сборка и отладочный ключ подписи
 velmora/build/
 velmora/build-keys/
+
+# Рабочие копии агентов Claude Code
+.claude/worktrees/
