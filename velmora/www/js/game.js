@@ -912,6 +912,7 @@
   };
   G.onBack = function () {
     if (G.state === 'create') { G.onUIAct('c-back'); return; }
+    if (G.state === 'menu' && V.UI.isWinOpen()) { V.UI.closeWin(); return true; }
     if (G.state !== 'play') return;
     if (!document.getElementById('itempop').classList.contains('hidden')) { V.UI.closeItemPop(); return; }
     if (V.UI.isWinOpen()) { V.UI.closeWin(); return; }
