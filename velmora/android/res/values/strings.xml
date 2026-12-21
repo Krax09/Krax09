@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Вельмора</string>
+    <string name="exit_hint">Нажмите ещё раз для выхода</string>
+    <string name="renderer_failed">Графический модуль перезапускался слишком часто. Запустите игру заново.</string>
 </resources>
