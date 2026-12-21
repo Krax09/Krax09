@@ -92,8 +92,7 @@
       }
       P._shLost = 0;
       if (!o || !chainVisible(o, scene)) continue;
-      o.updateWorldMatrix(true, false);
-      SH.v.setFromMatrixPosition(o.matrixWorld);
+      SH.v.setFromMatrixPosition(o.matrixWorld); // matrixWorld уже обновлён рендером перед onBeforeRender
       const r = o.userData.r;
       SH.mt.makeScale(r, 1, r); SH.mt.setPosition(SH.v);
       SH.mt.toArray(m.instanceMatrix.array, n * 16);

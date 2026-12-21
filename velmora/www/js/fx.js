@@ -236,12 +236,12 @@
   FX.burst = function (pos, color, size, n) {
     if (!chunk) return;
     size = size || 1; n = cnt(n || Math.round(8 + size * 4));
-    const x = pos.x, y = pos.y + 0.8, z = pos.z;
+    const x = pos.x, y = (pos.y || 0) + 0.8, z = pos.z;
     for (let i = 0; i < n; i++) {
       rdir(tmpA, 0.15);
       const sp = rnd(2, 6) * size;
       const p = emit(K_CHUNK, x, y, z, tmpA.x * sp, tmpA.y * sp * 1.2, tmpA.z * sp, rnd(0.35, 0.7), 0.12 * size * rnd(0.7, 1.3), 0, color, null, 6);
-      if (p) p.floor = pos.y + 0.05;
+      if (p) p.floor = (pos.y || 0) + 0.05;
     }
     const ng = LOW ? 1 : Math.max(2, Math.round(n / 3));
     for (let i = 0; i < ng; i++) {
@@ -304,10 +304,11 @@
   FX.ring = function (pos, color, radius) {
     if (!scene) return;
     const m = takeMesh('flat', geoRing(), color, 0.8);
-    m.rotation.x = -Math.PI / 2; m.position.set(pos.x, pos.y + 0.3, pos.z);
+    const py = pos.y || 0;
+    m.rotation.x = -Math.PI / 2; m.position.set(pos.x, py + 0.3, pos.z);
     scene.add(m);
     const inner = LOW ? null : takeMesh('add', geoDisk(), color, 0.35);
-    if (inner) { inner.rotation.x = -Math.PI / 2; inner.position.set(pos.x, pos.y + 0.25, pos.z); scene.add(inner); }
+    if (inner) { inner.rotation.x = -Math.PI / 2; inner.position.set(pos.x, py + 0.25, pos.z); scene.add(inner); }
     effects.push({ objs: inner ? [m, inner] : [m], t: 0, life: 0.45, upd: (e, k) => {
       const s = V.lerp(0.5, radius, V.smooth(k));
       m.scale.set(s, s, s); m.material.opacity = 0.8 * (1 - k);
@@ -317,7 +318,7 @@
     const n = cnt(Math.min(18, 6 + radius * 1.2));
     for (let i = 0; i < n; i++) {
       const a = (i / n) * 6.283 + Math.random() * 0.3, sp = radius / 0.45 * rnd(0.7, 1);
-      emit(K_GLOW, pos.x + Math.cos(a) * 0.5, pos.y + 0.4, pos.z + Math.sin(a) * 0.5, Math.cos(a) * sp, rnd(0.5, 2), Math.sin(a) * sp, rnd(0.35, 0.5), 0.8, 0.15, color, null, 0);
+      emit(K_GLOW, pos.x + Math.cos(a) * 0.5, py + 0.4, pos.z + Math.sin(a) * 0.5, Math.cos(a) * sp, rnd(0.5, 2), Math.sin(a) * sp, rnd(0.35, 0.5), 0.8, 0.15, color, null, 0);
     }
   };
 

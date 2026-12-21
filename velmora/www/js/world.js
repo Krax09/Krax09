@@ -350,6 +350,7 @@
       uFogCol: { value: new THREE.Color(0xbcd8e8) }, uFogNear: { value: 60 }, uFogFar: { value: 160 },
     };
     const wv = (i) => 'vec2(' + WAVES[i][0].toFixed(2) + ', ' + WAVES[i][1].toFixed(2) + ')';
+    const low = W.quality === 'low'; // на слабом качестве: две волны и без солнечного блика
     const m = new THREE.ShaderMaterial({
       uniforms: W.waterU, transparent: true, depthWrite: false, fog: false,
       vertexShader: [
@@ -371,7 +372,7 @@
         '  float a1 = dot(p, ' + wv(0) + ') + uPh.x;',
         '  float a2 = dot(p, ' + wv(1) + ') + uPh.y;',
         '  float a3 = dot(p, ' + wv(2) + ') + uPh.z;',
-        '  vec2 gr = ' + wv(0) + ' * (cos(a1) * ' + WAVES[0][3].toFixed(3) + ') + ' + wv(1) + ' * (cos(a2) * ' + WAVES[1][3].toFixed(3) + ') + ' + wv(2) + ' * (cos(a3) * ' + WAVES[2][3].toFixed(3) + ');',
+        '  vec2 gr = ' + wv(0) + ' * (cos(a1) * ' + WAVES[0][3].toFixed(3) + ') + ' + wv(1) + ' * (cos(a2) * ' + WAVES[1][3].toFixed(3) + ')' + (low ? '' : ' + ' + wv(2) + ' * (cos(a3) * ' + WAVES[2][3].toFixed(3) + ')') + ';',
         '  vec3 n = normalize(vec3(-gr.x, 1.0, -gr.y));',
         '  vec3 v = normalize(-vRel);',
         '  float ndv = max(dot(n, v), 0.0);',
@@ -384,7 +385,7 @@
         '  vec3 refl = mix(uSkyHor, uSkyTop, clamp(r.y * 1.6, 0.0, 1.0));',
         '  vec3 col = mix(body, refl, fres * 0.85 * vTint.a);',
         '  vec3 h = normalize(uSunDir + v);',
-        '  col += uSunCol * pow(max(dot(n, h), 0.0), 90.0) * 1.3 * vTint.a;',
+        low ? '' : '  col += uSunCol * pow(max(dot(n, h), 0.0), 90.0) * 1.3 * vTint.a;',
         '  float shore = 1.0 - smoothstep(0.0, 0.32, vDepth);',
         '  float band = 0.5 + 0.5 * sin(vDepth * 9.0 - uFoam + sin(a1 * 2.0) * 0.7);',
         '  float foam = shore * (0.5 + 0.5 * band);',
@@ -773,7 +774,7 @@
     // зал Пожирателя — кристальные колонны
     for (let i = 0; i < 6; i++) {
       const a = i / 6 * Math.PI * 2, x = DX + Math.cos(a) * 15, z = -246 + Math.sin(a) * 15;
-      const c = new THREE.Mesh(V.Models.geo('oct', 1.5), mat(0xb45cff, { emissive: 0x5a1a8a }));
+      const c = new THREE.Mesh(V.Models.geo('oct', 1.5), mat(0x9a50e0, { emissive: 0x3a1268 }));
       c.position.set(x, 3, z); c.scale.set(0.8, 3, 0.8); D.add(c);
       addCircle(x, z, 1.2);
     }
