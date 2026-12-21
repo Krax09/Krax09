@@ -236,7 +236,8 @@
     const own = new Set();
     P.root.traverse((o) => {
       if (!o.isMesh) return;
-      if (o.material === V.Models.vcMat && o.geometry && !V.isShared(o.geometry)) own.add(o.geometry);
+      if ((o.material === V.Models.vcMat || o.userData.ownRig) && o.geometry && !V.isShared(o.geometry)) own.add(o.geometry);
+      if (o.userData.ownRig) own.add(o.material); // склеенный меш модели (V.Models.rig): свой материал
     });
     if (P.shadow) { own.add(P.shadow.geometry); own.add(P.shadow.material); }
     V.dispose(P.root, { test: (r) => own.has(r) && !V.isShared(r) });

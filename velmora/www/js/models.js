@@ -38,9 +38,10 @@
     const p = new THREE.Group(); p.position.set(x, y, z); parent.add(p); return p;
   }
 
-  // Тень-«пятно» под юнитом
+  // Тень-«пятно» под юнитом. Все пятна рисуются одним InstancedMesh (1 вызов отрисовки на всех юнитов):
+  // P.shadow — пустой узел-«якорь» (его visible по-прежнему управляет видимостью пятна).
   let blobTex = null;
-  function blobShadow(r) {
+  function getBlobTex() {
     if (!blobTex) {
       const c = document.createElement('canvas'); c.width = c.height = 64;
       const g = c.getContext('2d');
@@ -49,9 +50,67 @@
       g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
       blobTex = new THREE.CanvasTexture(c);
     }
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(r * 2.4, r * 2.4), new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false }));
-    m.rotation.x = -Math.PI / 2; m.position.y = 0.05; m.renderOrder = 1;
+    return blobTex;
+  }
+  const SH = { mesh: null, list: [], max: 0, mt: new THREE.Matrix4(), v: new THREE.Vector3() };
+  function blobShadow(r) {
+    const o = new THREE.Object3D();
+    o.position.y = 0.05; o.userData.r = r * 2.4; o.userData.blob = true;
+    return o;
+  }
+  function shadowMesh(scene, need) {
+    if (SH.mesh && SH.max >= need) return SH.mesh;
+    const max = Math.max(128, Math.ceil(need * 1.5));
+    if (SH.mesh) { if (SH.mesh.parent) SH.mesh.parent.remove(SH.mesh); SH.mesh.dispose(); }
+    let g = SH.geo;
+    if (!g) { g = SH.geo = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2); if (V.markShared) V.markShared(g); }
+    if (!SH.mat) { SH.mat = new THREE.MeshBasicMaterial({ map: getBlobTex(), transparent: true, depthWrite: false }); if (V.markShared) V.markShared(SH.mat); }
+    const m = new THREE.InstancedMesh(g, SH.mat, max);
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    m.frustumCulled = false; m.matrixAutoUpdate = false; m.renderOrder = 1; m.count = 0; m.userData.dynamic = true;
+    scene.add(m);
+    SH.mesh = m; SH.max = max;
     return m;
+  }
+  function chainVisible(o, scene) {
+    while (o) { if (!o.visible) return false; if (o === scene) return true; o = o.parent; }
+    return false;
+  }
+  // Раз в кадр (перед отрисовкой): собрать пятна теней всех видимых моделей.
+  M.updateShadows = function (scene) {
+    const L = SH.list;
+    const m = shadowMesh(scene, L.length);
+    if (m.parent !== scene) scene.add(m);
+    let n = 0;
+    for (let i = L.length - 1; i >= 0; i--) {
+      const P = L[i], o = P.shadow;
+      if (!P.root.parent) {
+        // модель убрана со сцены: через ~10 с забываем её совсем
+        P._shLost = (P._shLost || 0) + 1;
+        if (P._shLost > 600) { L[i] = L[L.length - 1]; L.pop(); }
+        continue;
+      }
+      P._shLost = 0;
+      if (!o || !chainVisible(o, scene)) continue;
+      o.updateWorldMatrix(true, false);
+      SH.v.setFromMatrixPosition(o.matrixWorld);
+      const r = o.userData.r;
+      SH.mt.makeScale(r, 1, r); SH.mt.setPosition(SH.v);
+      SH.mt.toArray(m.instanceMatrix.array, n * 16);
+      n++;
+    }
+    m.count = n; m.visible = n > 0;
+    if (n) { m.instanceMatrix.updateRange.offset = 0; m.instanceMatrix.updateRange.count = n * 16; m.instanceMatrix.needsUpdate = true; }
+  };
+  function installHook() {
+    const sc = V.Game && V.Game.scene;
+    if (!sc || sc.userData.modelsHook) return;
+    sc.userData.modelsHook = true;
+    const prev = sc.onBeforeRender;
+    sc.onBeforeRender = function (r, s, c, t) {
+      try { M.updateShadows(sc); } catch (e) { if (V.reportError) V.reportError(e, 'тени моделей'); }
+      if (prev) prev.call(this, r, s, c, t);
+    };
   }
 
   // ───── Оружие ─────
@@ -363,6 +422,120 @@
     for (const g of groups) M.bakeGroup(g);
   };
 
+  // ───── «Жёсткая» склейка модели в один меш ─────
+  // Все непрозрачные части модели (и отдельно — полупрозрачные) склеиваются в один меш с цветами вершин.
+  // Узлы, которые двигает M.animate (ноги, руки, торс, голова, плащ, хвост, осколки…), становятся «костями»:
+  // у каждой вершины атрибут rigI — номер кости, матрицы костей передаются uniform-массивом rigB (без текстур
+  // с плавающей точкой, работает в WebGL1). Свечение частей (emissive) сохраняется атрибутом rigG.
+  // Итог: 1 вызов отрисовки на модель вместо 8–12.
+  const RIG_MAX = 12;
+  const RIG_VS_HEAD = 'uniform mat4 rigB[' + RIG_MAX + '];\nattribute float rigI;\n';
+  function rigCompile(shader) {
+    shader.uniforms.rigB = this.userData.rigB;
+    shader.vertexShader = RIG_VS_HEAD + 'attribute float rigG;\nvarying float vRigG;\n' + shader.vertexShader
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n\tmat4 rigM = rigB[int(rigI + 0.5)];\n\tobjectNormal = mat3(rigM) * objectNormal;\n\tvRigG = rigG;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n\ttransformed = (rigM * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = 'varying float vRigG;\n' + shader.fragmentShader
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * vRigG;');
+  }
+  function rigDepthCompile(shader) {
+    shader.uniforms.rigB = this.userData.rigB;
+    shader.vertexShader = RIG_VS_HEAD + shader.vertexShader
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n\ttransformed = (rigB[int(rigI + 0.5)] * vec4(transformed, 1.0)).xyz;');
+  }
+  function maxc(c) { return Math.max(c.r, c.g, c.b); }
+  M.RIG_MAX = RIG_MAX;
+  M.rig = function (P) {
+    const root = P.root;
+    const bones = [];
+    const addBone = (o) => { if (o && o.isObject3D && o !== root && bones.indexOf(o) < 0 && bones.length < RIG_MAX) bones.push(o); };
+    addBone(P.body);
+    for (const k of ['torso', 'legL', 'legR', 'armL', 'armR', 'head', 'cape', 'tail', 'core']) addBone(P[k]);
+    if (P.legs) P.legs.forEach(addBone);
+    if (P.shards) P.shards.forEach(addBone);
+    if (P.extraBones) P.extraBones.forEach(addBone);
+    root.updateMatrixWorld(true);
+    const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const boneOf = (o) => { while (o && o !== root) { const i = bones.indexOf(o); if (i >= 0) return i; o = o.parent; } return -1; };
+    // части по классам материала: 'o' — непрозрачные, 't<opacity>' — полупрозрачные
+    const classes = {};
+    const parts = [];
+    root.traverse((o) => {
+      if (!o.isMesh || o.isInstancedMesh || o.userData.noRig || !o.material || !o.material.isMeshLambertMaterial || o.material.vertexColors) return;
+      const bi = boneOf(o);
+      if (bi < 0) return;
+      parts.push([o, bi]);
+    });
+    if (!parts.length) return [];
+    const tmpM = new THREE.Matrix4();
+    for (const [o, bi] of parts) {
+      const mt = o.material;
+      const key = mt.transparent ? 't' + mt.opacity.toFixed(2) : 'o';
+      const c = classes[key] || (classes[key] = { opacity: mt.opacity, transparent: mt.transparent, list: [], n: 0 });
+      tmpM.multiplyMatrices(rootInv, o.matrixWorld);
+      const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      g.applyMatrix4(tmpM);
+      let col = mt.color, glow = 0;
+      const e = mt.emissive, ce = maxc(e);
+      if (ce > 0.004) {
+        const cc = maxc(col);
+        if (cc < 0.1) { col = e; glow = 1; } else glow = Math.min(1.6, ce / cc);
+      }
+      c.list.push([g, col, glow, bi]); c.n += g.attributes.position.count;
+    }
+    // матрицы связывания (поза покоя)
+    const bindInv = bones.map((b) => new THREE.Matrix4().multiplyMatrices(rootInv, b.matrixWorld).invert());
+    const meshes = [];
+    for (const key in classes) {
+      const c = classes[key];
+      const pos = new Float32Array(c.n * 3), nor = new Float32Array(c.n * 3), col = new Float32Array(c.n * 3), bi = new Float32Array(c.n), gl = new Float32Array(c.n);
+      let off = 0;
+      for (const [g, cl, glow, b] of c.list) {
+        const n = g.attributes.position.count;
+        pos.set(g.attributes.position.array, off * 3); nor.set(g.attributes.normal.array, off * 3);
+        for (let i = 0; i < n; i++) { const j = (off + i) * 3; col[j] = cl.r; col[j + 1] = cl.g; col[j + 2] = cl.b; bi[off + i] = b; gl[off + i] = glow; }
+        off += n; g.dispose();
+      }
+      const bg = new THREE.BufferGeometry();
+      bg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      bg.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      bg.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      bg.setAttribute('rigI', new THREE.BufferAttribute(bi, 1));
+      bg.setAttribute('rigG', new THREE.BufferAttribute(gl, 1));
+      bg.computeBoundingSphere();
+      bg.boundingSphere.radius = bg.boundingSphere.radius * 1.3 + 0.3; // запас на анимацию и падение
+      const rigB = { value: new Float32Array(RIG_MAX * 16) };
+      for (let i = 0; i < RIG_MAX; i++) { const a = rigB.value; a[i * 16] = a[i * 16 + 5] = a[i * 16 + 10] = a[i * 16 + 15] = 1; }
+      const mat = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: c.transparent, opacity: c.opacity, depthWrite: !c.transparent });
+      mat.userData.rigB = rigB;
+      mat.onBeforeCompile = rigCompile;
+      const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+      depth.userData.rigB = rigB;
+      depth.onBeforeCompile = rigDepthCompile;
+      mat.addEventListener('dispose', () => depth.dispose());
+      const mm = new THREE.Mesh(bg, mat);
+      mm.customDepthMaterial = depth;
+      mm.userData.ownRig = true;
+      const invRoot = new THREE.Matrix4(), bm = new THREE.Matrix4();
+      mm.onBeforeRender = function () {
+        invRoot.copy(root.matrixWorld).invert();
+        const a = rigB.value;
+        for (let i = 0; i < bones.length; i++) {
+          bm.multiplyMatrices(invRoot, bones[i].matrixWorld).multiply(bindInv[i]);
+          bm.toArray(a, i * 16);
+        }
+      };
+      meshes.push(mm);
+    }
+    // исходные части убрать (узлы-кости остаются, меши-кости — невидимые носители трансформации)
+    for (const [o] of parts) {
+      if (bones.indexOf(o) >= 0) { o.visible = false; o.userData.rigHidden = true; } else if (o.parent) o.parent.remove(o);
+    }
+    for (const mm of meshes) root.add(mm);
+    P.rigMeshes = meshes;
+    return meshes;
+  };
+
   // ───── Сборка модели по типу ─────
   M.build = function (kind, o) {
     o = o || {};
@@ -379,13 +552,16 @@
     else if (kind === 'rabbit') P = M.rabbit(o);
     else if (kind === 'horse') P = M.horse(o.color);
     else P = M.humanoid(o);
-    M.bakeModel(P.root);
     const s = o.scale || 1;
     P.body.scale.setScalar(s);
     P.height *= s;
     P.scale = s;
+    M.rig(P);
     P.shadow = blobShadow(0.6 * s * (kind === 'golem' ? 1.5 : 1));
     P.root.add(P.shadow);
+    SH.list.push(P);
+    installHook();
+    if (P.glows && V.FX && V.FX.addGlow) for (const gw of P.glows) V.FX.addGlow(P, gw.o, gw.c, gw.s);
     P.phase = Math.random() * 10;
     P.deadK = 0;
     return P;
