@@ -64,24 +64,32 @@
   const wd = (u, m) => C().wd(u, m);
   const sp = (u, m) => C().spell(u, m);
   const est = (u, kind, m) => Math.round(kind === 'wd' ? C().wdAvg(u, m) : C().spellAvg(u, m));
+  // Формулы урона: f(u, avg) — один источник чисел и для эффекта (avg = false, со случайным разбросом),
+  // и для подсказки (avg = true, среднее значение без крита и брони).
+  const W = (u, m, avg) => (avg ? C().wdAvg(u, m) : C().wd(u, m));
+  const N = (id, u, x) => Math.round(A[id].f(u, true, x));
+  const rg = (u, n) => Math.round(n * (u.resType === 'rage' ? 1 + (u.st.rageGen || 0) : 1)); // ярость с учётом талантов
 
   // ── Страж ──
   A.v_bash = { name: 'Удар щитом', icon: '🛡️', lvl: 1, cd: 6, gain: 15, range: 'melee', target: 'enemy', school: 'physical',
-    desc: (u) => `Бьёт щитом на ${est(u, 'wd', 0.9)} ед. урона, прерывает заклинание цели (3 с) и даёт 15 Ярости.`,
-    run: (u, t) => { C().dmg(u, t, wd(u, 0.9) + u.level * 1.5, 'physical', { ab: 'Удар щитом' }); C().interrupt(t, u, 3); V.FX.hit(t, 0xffd27a); V.Audio.sfx('shield'); } };
+    f: (u, avg) => W(u, 0.9, avg) + u.level * 1.5,
+    desc: (u) => `Бьёт щитом на ${N('v_bash', u)} ед. урона, прерывает заклинание цели (3 с) и даёт ${rg(u, 15)} Ярости.`,
+    run: (u, t) => { C().dmg(u, t, A.v_bash.f(u), 'physical', { ab: 'Удар щитом' }); C().interrupt(t, u, 3); V.FX.hit(t, 0xffd27a); V.Audio.sfx('shield'); } };
   A.v_slash = { name: 'Рассечение', icon: '⚔️', lvl: 1, cost: 30, range: 'melee', target: 'enemy', school: 'physical',
-    desc: (u) => `Мощный удар клинком: ${est(u, 'wd', 1.8)} ед. урона.`,
-    run: (u, t) => { C().dmg(u, t, wd(u, 1.8) + u.level * 2, 'physical', { ab: 'Рассечение' }); V.FX.slash(u, 0xffffff); V.Audio.sfx('slash'); } };
+    f: (u, avg) => W(u, 1.8, avg) + u.level * 2,
+    desc: (u) => `Мощный удар клинком: ${N('v_slash', u)} ед. урона.`,
+    run: (u, t) => { C().dmg(u, t, A.v_slash.f(u), 'physical', { ab: 'Рассечение' }); V.FX.slash(u, 0xffffff); V.Audio.sfx('slash'); } };
   A.v_charge = { name: 'Рывок', icon: '💨', lvl: 2, cd: 15, gain: 20, range: 25, minRange: 6, target: 'enemy', school: 'physical',
     cdf: (u) => (u.tal('chargeCd') ? 8 : 15),
-    desc: () => 'Бросается к цели (6–25 м), оглушает её на 1,5 с и даёт 20 Ярости.',
+    desc: (u) => `Бросается к цели (6–25 м), оглушает её на 1,5 с и даёт ${rg(u, 20)} Ярости.`,
     run: (u, t) => { C().dashTo(u, t, 0.28); C().stun(t, u, 1.5); V.Audio.sfx('charge'); } };
   A.v_thunder = { name: 'Громовой раскат', icon: '⚡', lvl: 4, cd: 8, cost: 20, range: 0, target: 'none', school: 'physical',
-    desc: (u) => `Удар по земле: ${est(u, 'wd', 0.8)} ед. урона всем врагам в радиусе 8 м и замедление на 30% (6 с).`,
+    f: (u, avg) => W(u, 0.8, avg) + u.level * 2,
+    desc: (u) => `Удар по земле: ${N('v_thunder', u)} ед. урона всем врагам в радиусе 8 м и замедление на 30% (6 с).`,
     run: (u) => {
       V.FX.ring(u.pos, 0xffe680, 8); V.Audio.sfx('thunder'); V.Game.shake(0.25);
       for (const e of C().enemiesNear(u, u.pos, 8)) {
-        C().dmg(u, e, wd(u, 0.8) + u.level * 2, 'physical', { ab: 'Громовой раскат', threatMul: 1.6 });
+        C().dmg(u, e, A.v_thunder.f(u), 'physical', { ab: 'Громовой раскат', threatMul: 1.6 });
         C().aura(e, u, { id: 'thunder_slow', name: 'Громовой раскат', icon: '⚡', dur: 6, debuff: true, mods: { speed: -0.3 } });
       }
     } };
@@ -98,8 +106,9 @@
     } };
   A.v_execute = { name: 'Казнь', icon: '🪓', lvl: 10, cost: 40, range: 'melee', target: 'enemy', school: 'physical',
     check: (u, t) => (t && t.hp / t.maxHp <= (u.tal('executioner') ? 0.35 : 0.25) ? null : 'Цель должна быть ослаблена'),
-    desc: (u) => `Добивает раненого врага (здоровье ниже ${u.tal('executioner') ? 35 : 25}%): ${est(u, 'wd', 3.5)} ед. урона.`,
-    run: (u, t) => { C().dmg(u, t, wd(u, 3.5) + u.level * 4, 'physical', { ab: 'Казнь' }); V.FX.slash(u, 0xff5544); V.Audio.sfx('heavy'); V.Game.shake(0.2); } };
+    f: (u, avg) => W(u, 3.5, avg) + u.level * 4,
+    desc: (u) => `Добивает раненого врага (здоровье ниже ${u.tal('executioner') ? 35 : 25}%): ${N('v_execute', u)} ед. урона.`,
+    run: (u, t) => { C().dmg(u, t, A.v_execute.f(u), 'physical', { ab: 'Казнь' }); V.FX.slash(u, 0xff5544); V.Audio.sfx('heavy'); V.Game.shake(0.2); } };
   A.v_whirl = { name: 'Стальной вихрь', icon: '🌪️', lvl: 12, cd: 40, channel: 3, ticks: 6, range: 0, target: 'none', school: 'physical', moveable: true,
     cdf: (u) => (u.tal('steelStorm') ? 25 : 40),
     desc: (u) => `Вращается 3 с, нанося ${est(u, 'wd', 0.6)} ед. урона всем врагам рядом каждые 0,5 с. Можно двигаться.`,
@@ -111,7 +120,7 @@
   // ── Арканист ──
   A.a_firebolt = { name: 'Огненная стрела', icon: '🔥', lvl: 1, cast: 1.8, costPct: 0.06, range: 30, target: 'enemy', school: 'fire',
     castf: (u) => (u.tal('endlessFlame') ? 1.4 : 1.8),
-    desc: (u) => `Метает огненную стрелу: ${est(u, 'sp', u.tal('flameHeart') ? 1.15 : 1)} ед. урона огнём.`,
+    desc: (u) => `Метает огненную стрелу: ${est(u, 'sp', u.tal('flameHeart') ? 1.15 : 1)} ед. урона огнём.` + (u.tal('ignite') ? ` Крит поджигает цель: ещё ${est(u, 'sp', 0.35)} ед. за 4 с.` : ''),
     run: (u, t) => C().proj(u, t, 0xff7a2a, 26, () => {
       const crit = C().dmg(u, t, sp(u, u.tal('flameHeart') ? 1.15 : 1), 'fire', { ab: 'Огненная стрела' });
       if (crit && u.tal('ignite')) C().dot(t, u, 'ignite', 'Возгорание', '🔥', 4, 4, sp(u, 0.35), 'fire');
@@ -125,10 +134,10 @@
       V.FX.burst(t.pos, 0x8fe6ff, 1);
     }, 'frost') };
   A.a_counter = { name: 'Разрыв чар', icon: '✋', lvl: 2, cd: 20, offGcd: true, range: 30, target: 'enemy', school: 'arcane',
-    desc: () => 'Мгновенно прерывает заклинание врага и не даёт колдовать 4 с.',
+    desc: (u) => `Мгновенно прерывает заклинание врага, не даёт колдовать 4 с и наносит ${est(u, 'sp', 0.2)} ед. урона.`,
     run: (u, t) => { C().interrupt(t, u, 4, true); C().dmg(u, t, sp(u, 0.2), 'arcane', { ab: 'Разрыв чар' }); V.FX.burst(t.pos, 0xd28cff, 1); V.Audio.sfx('arcane'); } };
   A.a_nova = { name: 'Ледяной импульс', icon: '💠', lvl: 4, cd: 15, costPct: 0.07, range: 0, target: 'none', school: 'frost',
-    desc: (u) => `Волна холода: ${est(u, 'sp', 0.5)} ед. урона врагам в радиусе 10 м и сковывание на 4 с.`,
+    desc: (u) => `Волна холода: ${est(u, 'sp', 0.5)} ед. урона врагам в радиусе 10 м и сковывание на 4 с. Сильный удар (больше 15% здоровья цели) снимает сковывание.`,
     run: (u) => {
       V.FX.ring(u.pos, 0xaef3ff, 10); V.Audio.sfx('frost');
       for (const e of C().enemiesNear(u, u.pos, 10)) {
@@ -140,11 +149,11 @@
     desc: () => 'Телепортируется на 14 м вперёд и снимает замедления и оковы.',
     run: (u) => { V.FX.burst(u.pos, 0xd28cff, 1.5); C().blink(u, 14); C().cleanse(u); V.FX.burst(u.pos, 0xd28cff, 1.5); V.Audio.sfx('blink'); } };
   A.a_barrier = { name: 'Эфирный щит', icon: '🔮', lvl: 8, cd: 25, costPct: 0.08, range: 0, target: 'self',
-    desc: (u) => `Щит поглощает ${Math.round(u.maxHp * (u.tal('unbreakable') ? 0.45 : 0.3))} ед. урона (15 с).`,
+    desc: (u) => `Щит поглощает ${Math.round(u.maxHp * (u.tal('unbreakable') ? 0.45 : 0.3))} ед. урона (${u.tal('unbreakable') ? 45 : 30}% здоровья) на 15 с.`,
     run: (u) => { C().aura(u, u, { id: 'barrier', name: 'Эфирный щит', icon: '🔮', dur: 15, absorb: u.maxHp * (u.tal('unbreakable') ? 0.45 : 0.3) }); V.Audio.sfx('buff'); } };
   A.a_meteor = { name: 'Метеор', icon: '☄️', lvl: 10, cd: 20, costPct: 0.1, range: 30, target: 'enemy', school: 'fire',
     cdf: (u) => (u.tal('overcharge') ? 12 : 20),
-    desc: (u) => `Вызывает метеор: через 1,2 с ${est(u, 'sp', 2.4)} ед. урона в радиусе 7 м и горение.`,
+    desc: (u) => `Вызывает метеор: через 1,2 с ${est(u, 'sp', 2.4)} ед. урона в радиусе 7 м и горение — ещё ${est(u, 'sp', 0.6)} ед. за 6 с.`,
     run: (u, t) => {
       const p = t.pos.clone();
       V.FX.meteor(p);
@@ -162,8 +171,9 @@
 
   // ── Следопыт ──
   A.r_aimed = { name: 'Меткий выстрел', icon: '🎯', lvl: 1, cost: 25, range: 30, target: 'enemy', school: 'physical',
-    desc: (u) => `Точный выстрел: ${est(u, 'wd', u.tal('sniper') ? 1.8 : 1.4)} ед. урона.`,
-    run: (u, t) => C().proj(u, t, 0xfff2b0, 40, () => C().dmg(u, t, wd(u, u.tal('sniper') ? 1.8 : 1.4) + u.level * 1.5, 'physical', { ab: 'Меткий выстрел' }), 'arrow') };
+    f: (u, avg) => (W(u, 1.4, avg) + u.level * 1.5) * (u.tal('sniper') ? 1.3 : 1),
+    desc: (u) => `Точный выстрел: ${N('r_aimed', u)} ед. урона.`,
+    run: (u, t) => C().proj(u, t, 0xfff2b0, 40, () => C().dmg(u, t, A.r_aimed.f(u), 'physical', { ab: 'Меткий выстрел' }), 'arrow') };
   A.r_steady = { name: 'Ровный выстрел', icon: '🏹', lvl: 1, cast: 1.5, gain: 15, range: 30, target: 'enemy', school: 'physical',
     desc: (u) => `Выстрел с прицеливанием: ${est(u, 'wd', 0.9)} ед. урона и 15 Концентрации.`,
     run: (u, t) => C().proj(u, t, 0xfff2b0, 40, () => C().dmg(u, t, wd(u, 0.9), 'physical', { ab: 'Ровный выстрел' }), 'arrow') };
@@ -174,7 +184,7 @@
     desc: () => 'Отпрыгивает на 12 м назад, разрывая дистанцию.',
     run: (u) => { C().leap(u, -12); V.Audio.sfx('jump'); } };
   A.r_concuss = { name: 'Оглушающий выстрел', icon: '💫', lvl: 6, cd: 18, offGcd: true, range: 30, target: 'enemy', school: 'physical',
-    desc: () => 'Прерывает заклинание цели (3 с) и замедляет её на 50% (4 с).',
+    desc: (u) => `Прерывает заклинание цели (3 с), наносит ${est(u, 'wd', 0.4)} ед. урона и замедляет её на 50% (4 с).`,
     run: (u, t) => { C().interrupt(t, u, 3); C().dmg(u, t, wd(u, 0.4), 'physical', { ab: 'Оглушающий выстрел' }); C().aura(t, u, { id: 'concuss', name: 'Оглушающий выстрел', icon: '💫', dur: 4, debuff: true, mods: { speed: -0.5 } }); V.FX.burst(t.pos, 0xffffaa, 1); } };
   A.r_mend = { name: 'Целебный бальзам', icon: '🌿', lvl: 8, cd: 20, cost: 30, range: 0, target: 'self',
     desc: (u) => `Лечит вас на ${u.tal('secondWind') ? 40 : 25}% здоровья за 8 с, рысь — на 40%.`,
@@ -199,18 +209,19 @@
 
   // ── Теневой клинок ──
   A.s_stab = { name: 'Колющий удар', icon: '🗡️', lvl: 1, cost: 40, range: 'melee', target: 'enemy', school: 'physical', combo: 1,
-    desc: (u) => `Удар кинжалом: ${est(u, 'wd', 1.1)} ед. урона. +1 приём серии.`,
-    run: (u, t) => { C().dmg(u, t, wd(u, 1.1) + u.level * 1.5, 'physical', { ab: 'Колющий удар' }); C().addCombo(u, 1); V.FX.slash(u, 0xccbbff); V.Audio.sfx('stab'); } };
+    f: (u, avg) => W(u, 1.1, avg) + u.level * 1.5,
+    desc: (u) => `Удар кинжалом: ${N('s_stab', u)} ед. урона. +1 приём серии.`,
+    run: (u, t) => { C().dmg(u, t, A.s_stab.f(u), 'physical', { ab: 'Колющий удар' }); C().addCombo(u, 1); V.FX.slash(u, 0xccbbff); V.Audio.sfx('stab'); } };
   A.s_evis = { name: 'Потрошение', icon: '💀', lvl: 1, cost: 35, range: 'melee', target: 'enemy', school: 'physical', finisher: true,
     check: (u) => (u.combo > 0 ? null : 'Нужны приёмы серии'),
-    desc: (u) => `Завершающий удар: урон растёт с каждым приёмом серии (≈${Math.round((5 + u.level * 3 + C().ap(u) * 0.15) * 5 * (u.tal('lethal') ? 1.2 : 1))} при 5).`,
+    f: (u, avg, cp) => ((5 + u.level * 3 + C().ap(u) * 0.15) * cp + W(u, 0.5, avg)) * (u.tal('lethal') ? 1.2 : 1),
+    desc: (u) => `Завершающий удар: урон растёт с каждым приёмом серии (${N('s_evis', u, 1)} при 1, ${N('s_evis', u, 5)} при 5).`,
     run: (u, t) => {
       const cp = u.combo; u.combo = 0;
-      const d = ((5 + u.level * 3 + C().ap(u) * 0.15) * cp + wd(u, 0.5)) * (u.tal('lethal') ? 1.2 : 1);
-      C().dmg(u, t, d, 'physical', { ab: 'Потрошение' }); V.FX.slash(u, 0xff4466); V.Audio.sfx('heavy');
+      C().dmg(u, t, A.s_evis.f(u, false, cp), 'physical', { ab: 'Потрошение' }); V.FX.slash(u, 0xff4466); V.Audio.sfx('heavy');
     } };
   A.s_kick = { name: 'Удар рукоятью', icon: '👊', lvl: 2, cd: 12, cost: 15, offGcd: true, range: 'melee', target: 'enemy', school: 'physical',
-    desc: () => 'Прерывает заклинание цели и блокирует его на 4 с.',
+    desc: (u) => `Прерывает заклинание цели, блокирует его на 4 с и наносит ${est(u, 'wd', 0.3)} ед. урона.`,
     run: (u, t) => { C().interrupt(t, u, 4); C().dmg(u, t, wd(u, 0.3), 'physical', { ab: 'Удар рукоятью' }); V.Audio.sfx('shield'); } };
   A.s_toxin = { name: 'Ядовитый порез', icon: '🧪', lvl: 4, cost: 30, range: 'melee', target: 'enemy', school: 'nature', combo: 1,
     desc: (u) => `Отравленный порез: ${est(u, 'wd', u.tal('poisonMaster') ? 3 : 2)} ед. урона ядом за 12 с. +1 приём серии.`,
@@ -232,7 +243,7 @@
     } };
   A.s_sever = { name: 'Подсечка', icon: '🦶', lvl: 12, cd: 20, cost: 25, range: 'melee', target: 'enemy', school: 'physical', finisher: true,
     check: (u) => (u.combo > 0 ? null : 'Нужны приёмы серии'),
-    desc: () => 'Завершающий приём: оглушает цель на 1 с за каждый приём серии.',
+    desc: (u) => `Завершающий приём: оглушает цель на 1 с за каждый приём серии и наносит ${est(u, 'wd', 0.5)} ед. урона.`,
     run: (u, t) => { const cp = u.combo; u.combo = 0; C().stun(t, u, cp); C().dmg(u, t, wd(u, 0.5), 'physical', { ab: 'Подсечка' }); V.Audio.sfx('heavy'); } };
 
   // ── Общие (зелья и пр.) ──
@@ -300,7 +311,7 @@
       [{ id: 'aetherLeech', name: 'Пиявка эфира', icon: '🦠', desc: '8% нанесённого урона исцеляет вас.', mods: { lifesteal: 0.08 } },
         { id: 'overcharge', name: 'Сверхзаряд', icon: '☄️', desc: 'Перезарядка Метеора — 12 с.', flag: true },
         { id: 'manaSpring', name: 'Мана-родник', icon: '💧', desc: 'Восстановление маны +40%.', mods: { resRegen: 0.4 } }],
-      [{ id: 'ignite', name: 'Возгорание', icon: '🔥', desc: 'Крит. Огненной стрелы поджигает цель.', flag: true },
+      [{ id: 'ignite', name: 'Возгорание', icon: '🔥', desc: 'Критический удар Огненной стрелы поджигает цель: ещё 35% её базового урона за 4 с.', flag: true },
         { id: 'unbreakable', name: 'Нерушимый щит', icon: '🔮', desc: 'Эфирный щит поглощает 45% здоровья.', flag: true },
         { id: 'endlessFlame', name: 'Пламя без конца', icon: '⚡', desc: 'Огненная стрела произносится 1,4 с.', flag: true }],
     ],
@@ -317,7 +328,7 @@
     ],
     shadowblade: [
       [{ id: 'nimble', name: 'Расторопность', icon: '⚡', desc: 'Восстановление энергии +20%.', mods: { resRegen: 0.2 } },
-        { id: 'evasion', name: 'Увёртливость', icon: '💨', desc: '12% шанс уклониться от удара.', mods: { dodge: 12 } },
+        { id: 'evasion', name: 'Увёртливость', icon: '💨', desc: '+12% к шансу уклониться от физических атак.', mods: { dodge: 12 } },
         { id: 'sharpBlades', name: 'Острые клинки', icon: '🔪', desc: '+6% к вероятности крит. удара.', mods: { crit: 6 } }],
       [{ id: 'bloodsucker', name: 'Кровопийца', icon: '🦇', desc: '6% нанесённого урона исцеляет вас.', mods: { lifesteal: 0.06 } },
         { id: 'lethal', name: 'Смертельный приём', icon: '💀', desc: 'Потрошение наносит на 20% больше урона.', flag: true },

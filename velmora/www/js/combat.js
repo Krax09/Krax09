@@ -235,13 +235,25 @@
     if (u.kind === 'pet') { V.UI.log('Ваша рысь погибла.'); u.reviveAt = V.T + 20; return; }
     if (u.kind === 'mob') {
       V.Audio.sfx('mobdie');
+      if (u.script && u.script.death) { try { u.script.death(u); } catch (e) { console.error('script death', e); } }
       V.Game.onMobDeath(u, killer && (killer.owner || killer));
     }
+  };
+
+  // Сообщение об ошибке игроку без спама: одинаковый текст не чаще раза в 0,9 с
+  let lastErr = '', lastErrAt = -1e9;
+  C.error = function (msg) {
+    if (!msg) return;
+    const now = performance.now();
+    if (msg === lastErr && now - lastErrAt < 900) return;
+    lastErr = msg; lastErrAt = now;
+    V.UI.error(msg);
   };
 
   // ───────────── Ауры ─────────────
   C.aura = function (tgt, src, def) {
     if (!tgt || tgt.dead) return null;
+    if (def.debuff && tgt.ai && tgt.ai.state === 'evade') return null; // отступающий моб неуязвим для эффектов
     if (tgt.boss && (def.stun || def.root) && def.debuff) { V.UI.fct(tgt, 'Невосприимчив', 'miss'); if (!def.mods) return null; def = Object.assign({}, def, { stun: false, root: false }); }
     let a = tgt.auras.find((x) => x.id === def.id && x.src === src);
     const T = V.T;
@@ -294,9 +306,15 @@
     C.placeOnGround(u);
   };
   C.leap = function (u, d) {
-    const to = u.pos.clone(); to.x += Math.sin(u.yaw) * d; to.z += Math.cos(u.yaw) * d;
-    V.World.collide(to, u.radius, u.pos);
-    u.dash = { from: u.pos.clone(), to, t: 0, dur: 0.45, arc: 3 };
+    // как у скачка: путь проверяется по шагам, чтобы не перепрыгивать сквозь стены и деревья
+    const from = u.pos.clone(), to = from.clone(), n = 12;
+    for (let i = 1; i <= n; i++) {
+      const p = from.clone(); p.x += Math.sin(u.yaw) * d * i / n; p.z += Math.cos(u.yaw) * d * i / n;
+      const q = p.clone(); V.World.collide(q, u.radius, to);
+      if (q.distanceTo(p) > 0.5) break;
+      to.x = q.x; to.z = q.z;
+    }
+    u.dash = { from, to, t: 0, dur: 0.45, arc: 3 };
   };
   C.stepBehind = function (u, t) {
     const p = t.pos.clone(); p.x -= Math.sin(t.yaw) * (t.radius + 1.2); p.z -= Math.cos(t.yaw) * (t.radius + 1.2);
@@ -315,7 +333,7 @@
     C.teles.push(o);
     V.Game.later(o.time, () => {
       const ti = C.teles.indexOf(o); if (ti >= 0) C.teles.splice(ti, 1);
-      if (o.owner && o.owner.dead) return;
+      if (o.owner && (o.owner.dead || (o.owner.ai && o.owner.ai.state === 'evade'))) return;
       const c = o.follow && o.owner ? o.owner.pos : o.at;
       const list = [];
       for (const u of V.units) {
@@ -340,6 +358,9 @@
     const c = ab.castf ? ab.castf(u) : (ab.cast || 0);
     return c / (1 + u.haste() / 100);
   };
+  // Очередь: нажатие не раньше чем за QUEUE_WINDOW с до готовности запоминается и выполняется сразу по готовности
+  C.QUEUE_WINDOW = 0.4;
+  C.needsStill = (u, ab) => C.castTime(u, ab) > 0 || !!(ab.channel && !ab.moveable);
   C.canUse = function (u, id, t, opts) {
     const ab = V.ABILITIES[id];
     opts = opts || {};
@@ -348,9 +369,13 @@
     if (u.isStunned()) return { code: 'stun', msg: 'Вы оглушены' };
     const T = V.T;
     if (u.silencedUntil > T && ab.school && ab.school !== 'physical') return { code: 'silence', msg: 'Нельзя колдовать' };
-    if ((u.cds[id] || 0) > T) return { code: 'cd', msg: 'Способность ещё не готова' };
-    if (u.cast && !ab.offGcd) return { code: 'busy', msg: 'Вы заняты' };
-    if (!ab.offGcd && ab.gcd !== false && u.gcdUntil > T) return { code: 'gcd', msg: '' };
+    // wait — через сколько секунд способность освободится (для очереди нажатий)
+    const cdLeft = Math.max(0, (u.cds[id] || 0) - T);
+    const castLeft = u.cast && !ab.offGcd ? Math.max(0, u.cast.end - T) : 0;
+    const gcdLeft = !ab.offGcd && ab.gcd !== false ? Math.max(0, u.gcdUntil - T) : 0;
+    if (cdLeft > 0) return { code: 'cd', msg: 'Способность ещё не готова', wait: Math.max(cdLeft, castLeft, gcdLeft) };
+    if (u.cast && !ab.offGcd) return { code: 'busy', msg: 'Вы заняты', wait: Math.max(castLeft, gcdLeft) };
+    if (gcdLeft > 0) return { code: 'gcd', msg: '', wait: gcdLeft };
     const cost = C.abCost(u, ab);
     if (cost > 0 && u.res < cost) return { code: 'res', msg: 'Недостаточно: ' + (V.CLASSES[u.cls] ? V.CLASSES[u.cls].resName : 'ресурс') };
     if (ab.target === 'enemy') {
@@ -413,7 +438,9 @@
     // ауры
     for (let i = u.auras.length - 1; i >= 0; i--) {
       const a = u.auras[i];
-      if (a.tick && T >= a.nextTick && !u.dead) { a.nextTick += a.tick.every; a.tick.fn(u, a); }
+      if (!a) continue; // тик мог убить юнита: C.kill заменяет список аур
+      // последний тик не теряется из-за накопленной погрешности nextTick ≈ end
+      if (a.tick && !u.dead && (T >= a.nextTick || (T >= a.end && a.nextTick <= a.end + 1e-3))) { a.nextTick += a.tick.every; a.tick.fn(u, a); }
       if (T >= a.end || u.dead) { u.auras.splice(i, 1); if (a.onExpire) a.onExpire(u); }
     }
     if (u.dead) return;
@@ -430,9 +457,9 @@
       const c = u.cast;
       if (u.isStunned()) u.cast = null;
       else if (c.channel) {
-        if (c.ab.target === 'enemy' && (!c.t || c.t.dead)) u.cast = null;
+        if (c.ab.target === 'enemy' && (!c.t || c.t.dead || !C.attackable(u, c.t))) u.cast = null;
         else {
-          while (u.cast && T >= c.nextTick && c.i < c.ab.ticks) {
+          while (u.cast && (T >= c.nextTick || T >= c.end) && c.i < c.ab.ticks) {
             c.i++; c.nextTick += c.total / c.ab.ticks;
             try { c.ab.tick(u, c.t, c.i); } catch (e) { console.error(e); }
           }
@@ -440,11 +467,11 @@
         }
       } else if (T >= c.end) {
         u.cast = null;
-        if (c.ab.target === 'enemy' && (!c.t || c.t.dead || !C.attackable(u, c.t))) { if (u.kind === 'player') V.UI.error('Цель потеряна'); }
-        else if (c.ab.target === 'enemy' && C.dist(u, c.t) > C.rangeOf(u, c.ab) + 2) { if (u.kind === 'player') V.UI.error('Цель вне досягаемости'); }
+        if (c.ab.target === 'enemy' && (!c.t || c.t.dead || !C.attackable(u, c.t))) { if (u.kind === 'player') C.error('Цель потеряна'); }
+        else if (c.ab.target === 'enemy' && C.dist(u, c.t) > C.rangeOf(u, c.ab) + 2) { if (u.kind === 'player') C.error('Цель вне досягаемости'); }
         else {
           const cost = C.abCost(u, c.ab);
-          if (u.res < cost) { if (u.kind === 'player') V.UI.error('Недостаточно ресурса'); }
+          if (u.res < cost) { if (u.kind === 'player') C.error('Недостаточно ресурса'); }
           else C.execute(u, c.id, c.t);
         }
       }
@@ -518,9 +545,40 @@
     }
   };
   C.evade = function (m) {
-    m.ai.state = 'evade'; m.threat.clear(); m.target = null; m.cast = null;
+    // призванные помощники босса не возвращаются «домой», а исчезают
+    if (m.isAdd) { C.despawn(m); return; }
+    const st = m.ai;
+    st.state = 'evade'; m.threat.clear(); m.target = null; m.cast = null; m.dash = null;
+    st.evadeT = V.T; st.evadeBest = V.d2(m.pos, m.home); st.evadeProgT = V.T;
     m.auras = m.auras.filter((a) => !a.debuff);
     if (m.script && m.script.reset) m.script.reset(m);
+  };
+  // моб добрался домой (или застрял по дороге и перенесён домой): полное здоровье, снова спокоен
+  C.finishEvade = function (m) {
+    const st = m.ai;
+    st.state = 'idle'; st.leashFrom = null; st.wander = null; st.wanderAt = V.T + V.rand(3, 8);
+    m.hp = m.maxHp; m.tagged = false; m.cast = null; m.threat.clear();
+    m.auras = m.auras.filter((a) => !a.debuff);
+  };
+  // Помощники боссов: учёт и удаление
+  C.despawn = function (u) {
+    if (!u || u.despawned) return;
+    u.despawned = true; u.dead = true; u.deathT = V.T; u.cast = null; u.auras = []; u.threat.clear();
+    if (u.root && u.root.parent) V.FX.burst(u.pos, 0x9a8aff, 0.8, 8);
+    u.remove();
+  };
+  C.addSpawn = function (boss, type, x, z, level, foe) {
+    const a = V.Game.spawnAdd(type, x, z, level);
+    if (!a) return null;
+    a.addOwner = boss;
+    (boss.addList = boss.addList || []).push(a);
+    foe = foe || boss.target || V.Game.player;
+    if (foe && !foe.dead) C.engage(a, foe);
+    return a;
+  };
+  C.clearAdds = function (boss) {
+    for (const a of boss.addList || []) if (!a.dead) C.despawn(a);
+    boss.addList = [];
   };
   function pickTarget(m) {
     let best = null, bv = -1;
@@ -561,7 +619,15 @@
       const sp = (m.def.speed || 6) * 1.6;
       const d = moveToward(m, m.home, sp, dt, 0.5);
       m.hp = Math.min(m.maxHp, m.hp + m.maxHp * 0.5 * dt);
-      if (d <= 0.6) { st.state = 'idle'; st.leashFrom = null; m.hp = m.maxHp; st.wanderAt = T + V.rand(3, 8); }
+      // защита от застревания: нет продвижения 1,5 с или отступление дольше 10 с — переносим домой
+      if (st.evadeT == null) { st.evadeT = T; st.evadeBest = d; st.evadeProgT = T; }
+      if (d < st.evadeBest - 0.25) { st.evadeBest = d; st.evadeProgT = T; }
+      const stuck = T - st.evadeProgT > 1.5 || T - st.evadeT > 10;
+      if (d <= 0.6 || stuck) {
+        if (d > 0.6) { m.pos.x = m.home.x; m.pos.z = m.home.z; C.placeOnGround(m); }
+        st.evadeT = null;
+        C.finishEvade(m);
+      }
       return;
     }
     if (m.isStunned()) return;
@@ -572,7 +638,8 @@
         const cands = [player]; if (player.pet && !player.pet.dead) cands.push(player.pet);
         for (const c of cands) {
           const d = V.d2(c.pos, m.pos);
-          if (d < C.aggroRange(m, player) && Math.abs(c.pos.y - m.pos.y) < 8 && V.World.zoneAt(c.pos.x, c.pos.z) !== 'village') { C.engage(m, c); break; }
+          // рысь привлекает внимание с меньшего расстояния, чтобы не тянуть за собой соседние стаи
+          if (d < C.aggroRange(m, player) * (c.kind === 'pet' ? C.PET_AGGRO : 1) && Math.abs(c.pos.y - m.pos.y) < 8 && V.World.zoneAt(c.pos.x, c.pos.z) !== 'village') { C.engage(m, c); break; }
         }
         if (st.state === 'combat') return;
       }
@@ -638,6 +705,8 @@
   };
 
   // ───────────── ИИ питомца ─────────────
+  C.PET_RANGE = 34;   // рысь атакует врагов не дальше этого расстояния от хозяина
+  C.PET_AGGRO = 0.6;  // множитель радиуса агрессии мобов на рысь
   C.petAI = function (p, dt, owner) {
     const T = V.T;
     p.moveNow = 0;
@@ -654,10 +723,17 @@
       p.pos.copy(owner.pos); p.pos.x += 1.2; C.placeOnGround(p);
     }
     if (p.isStunned()) return;
-    let tgt = owner.target && C.attackable(owner, owner.target) && (owner.autoAttack || owner.target.ai.state === 'combat') ? owner.target : null;
+    // цель хозяина — только если хозяин её атакует и она недалеко от него (не убегать к чужим стаям)
+    const ot = owner.target;
+    let tgt = ot && C.attackable(owner, ot) && (owner.autoAttack || ot.ai.state === 'combat') && V.d2(ot.pos, owner.pos) <= C.PET_RANGE ? ot : null;
     if (!tgt) {
-      // защищать хозяина
-      for (const u of V.units) if (u.kind === 'mob' && !u.dead && u.ai.state === 'combat' && (u.target === owner || u.target === p)) { tgt = u; break; }
+      // защищать хозяина: ближайший к нему враг, который бьёт хозяина или рысь
+      let bd = C.PET_RANGE;
+      for (const u of V.units) {
+        if (u.kind !== 'mob' || u.dead || u.ai.state !== 'combat' || (u.target !== owner && u.target !== p)) continue;
+        const d = V.d2(u.pos, owner.pos);
+        if (d <= bd) { bd = d; tgt = u; }
+      }
     }
     p.target = tgt;
     if (tgt) {
@@ -674,25 +750,25 @@
   // ───────────── Сценарии боссов ─────────────
   C.SCRIPTS = {
     skarr: {
-      reset: (m) => { m.sc = {}; },
+      reset: (m) => { m.sc = {}; if (!m.dead) C.clearAdds(m); },
       update: (m) => {
         m.sc = m.sc || {};
         if (!m.sc.adds && m.hp / m.maxHp < 0.5) {
           m.sc.adds = true;
           V.UI.alert('Скарр: «Ко мне, псы! Рвите его!»');
-          for (let i = 0; i < 2; i++) { const ang = V.rand(0, Math.PI * 2); const a = V.Game.spawnAdd('bandit', m.pos.x + Math.cos(ang) * 14, m.pos.z + Math.sin(ang) * 14, 5); if (a) C.engage(a, m.target); }
+          for (let i = 0; i < 2; i++) { const ang = V.rand(0, Math.PI * 2); C.addSpawn(m, 'bandit', m.pos.x + Math.cos(ang) * 14, m.pos.z + Math.sin(ang) * 14, 5); }
         }
       },
     },
     rotroot: {
-      reset: (m) => { m.sc = {}; },
+      reset: (m) => { m.sc = {}; if (!m.dead) C.clearAdds(m); },
       update: (m) => {
         m.sc = m.sc || {};
         for (const th of [0.6, 0.3]) {
           if (!m.sc['s' + th] && m.hp / m.maxHp < th) {
             m.sc['s' + th] = true;
             V.UI.alert('Гнилокорень пробуждает гнилые ростки!');
-            for (let i = 0; i < 3; i++) { const a = V.Game.spawnAdd('sapling', m.pos.x + V.rand(-7, 7), m.pos.z + V.rand(-7, 7), 9); if (a) C.engage(a, m.target); }
+            for (let i = 0; i < 3; i++) C.addSpawn(m, 'sapling', m.pos.x + V.rand(-7, 7), m.pos.z + V.rand(-7, 7), 9);
           }
         }
       },
@@ -709,7 +785,9 @@
       },
     },
     varrhem: {
-      reset: (m) => { m.sc = {}; m.dmgMult = 1; m.atkMult = 1; for (const u of V.units.slice()) if (u.def && u.def === V.MOBS.crystal_shard) { u.remove(); } },
+      reset: (m) => { m.sc = {}; m.dmgMult = 1; m.atkMult = 1; C.clearAdds(m); for (const u of V.units.slice()) if (u.def === V.MOBS.crystal_shard) C.despawn(u); },
+      // осколки без хозяина бесполезны и держали бы игрока в бою — разбиваются вместе с ним
+      death: (m) => { C.clearAdds(m); },
       update: (m, dt) => {
         const T = V.T;
         const sc = m.sc = m.sc || { volleyAt: T + 6 };
@@ -723,8 +801,8 @@
           sc.shards = [];
           for (let i = 0; i < 3; i++) {
             const a = i / 3 * Math.PI * 2 + 0.5;
-            const s = V.Game.spawnAdd('crystal_shard', m.home.x + Math.cos(a) * 11, m.home.z + Math.sin(a) * 11, 14);
-            if (s) { s.ai.state = 'combat'; sc.shards.push(s); }
+            const s = C.addSpawn(m, 'crystal_shard', m.home.x + Math.cos(a) * 11, m.home.z + Math.sin(a) * 11, 14);
+            if (s) sc.shards.push(s);
           }
         }
         if (sc.shards) {
