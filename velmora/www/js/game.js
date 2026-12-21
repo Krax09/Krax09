@@ -1147,8 +1147,9 @@
     const err = C.use(p, id, t, { moving: V.Input.isMoving() && !(G.approach) });
     if (!err) { G.approach = null; G.queued = null; return; }
     if (err.code === 'range' && V.settings.autoApproach && t && C.dist(p, t) < 45) { G.approach = { t, id, range: err.range }; return; }
-    if (err.code === 'gcd' || err.code === 'busy') { G.queued = { id, until: V.T + 0.6 }; return; }
-    V.UI.error(err.msg);
+    // очередь: за ≤0,4 с до готовности (ГКД, каст, откат) нажатие запоминается; раньше — молча игнорируется
+    if (err.wait != null) { if (err.wait <= C.QUEUE_WINDOW) G.queued = { id, until: V.T + err.wait + 0.3 }; else if (err.code === 'cd') C.error(err.msg); return; }
+    C.error(err.msg);
   };
   G.toggleWin = function (name) {
     if (G.state !== 'play') return;
@@ -1199,9 +1200,12 @@
       }
     }
     // очередь способности после ГКД
-    if (G.queued && !moving) {
+    if (G.queued) {
       if (T > G.queued.until) G.queued = null;
-      else if (p.gcdUntil <= T && !p.cast) { const id = G.queued.id; G.queued = null; G.useAbility(id); }
+      else {
+        const id = G.queued.id, e = C.canUse(p, id, p.target);
+        if (!(e && e.wait > 0) && !(moving && C.needsStill(p, V.ABILITIES[id]))) { G.queued = null; G.useAbility(id); }
+      }
     }
     if (p.isStunned()) { mag = 0; moving = false; }
     const sp = p.speed() * (V.World.inWater(p.pos) ? 0.6 : 1) * mag;
