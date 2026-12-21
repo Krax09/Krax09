@@ -59,22 +59,109 @@ window.V = window.V || {};
     return many;
   };
 
-  // Простая шина событий
+  // Простая шина событий. Ошибка в одном обработчике не мешает остальным.
   const handlers = {};
   V.on = (ev, fn) => { (handlers[ev] = handlers[ev] || []).push(fn); };
-  V.emit = (ev, a, b, c) => { const hs = handlers[ev]; if (hs) for (const h of hs) h(a, b, c); };
+  V.off = (ev, fn) => { const hs = handlers[ev]; if (hs) { const i = hs.indexOf(fn); if (i >= 0) hs.splice(i, 1); } };
+  V.emit = (ev, a, b, c) => {
+    const hs = handlers[ev];
+    if (!hs) return;
+    for (const h of hs.slice()) { try { h(a, b, c); } catch (e) { V.reportError(e, 'событие ' + ev); } }
+  };
 
-  // Хранилище: Android SharedPreferences через мост, иначе localStorage
+  // ───────────── Ошибки ─────────────
+  // Каждая ошибка пишется в консоль (повторы — сводкой), в игровой журнал — один раз и не больше UI_ERR_MAX за сессию.
+  const errSeen = new Map(), errPending = [];
+  const UI_ERR_MAX = 5;
+  let errShown = 0;
+  V.errors = { count: 0, unique: 0 };
+  function errText(e) {
+    if (e == null) return 'неизвестная ошибка';
+    if (typeof e === 'string') return e;
+    if (e.message) return String(e.message);
+    try { return JSON.stringify(e); } catch (x) { return String(e); }
+  }
+  function errToUI(msg) {
+    if (errShown >= UI_ERR_MAX) return;
+    if (!(V.UI && V.UI.log && document.getElementById('log'))) { if (errPending.length < UI_ERR_MAX) errPending.push(msg); return; }
+    errShown++;
+    try {
+      V.UI.log('⚠ Внутренняя ошибка, игра продолжается: ' + V.esc(msg.slice(0, 140)) + (errShown === UI_ERR_MAX ? ' (дальнейшие ошибки — только в консоли)' : ''), 'err');
+    } catch (x) { /* журнал недоступен */ }
+  }
+  V.reportError = function (e, where) {
+    const msg = errText(e);
+    const key = (where || '') + '|' + msg;
+    const n = (errSeen.get(key) || 0) + 1;
+    errSeen.set(key, n);
+    V.errors.count++;
+    if (n === 1) {
+      V.errors.unique++;
+      console.error('[Вельмора]' + (where ? ' ' + where + ':' : ''), (e && e.stack) || msg);
+      errToUI(msg);
+    } else if (n === 10 || n === 100 || n % 1000 === 0) {
+      console.warn('[Вельмора] ошибка повторилась ' + n + ' раз: ' + msg);
+    }
+  };
+  // Сообщения, пойманные до появления журнала (во время загрузки), выводятся, когда журнал готов.
+  V.flushErrors = function () { while (errPending.length && V.UI && V.UI.log) errToUI(errPending.shift()); };
+  const prevOnError = window.onerror;
+  window.onerror = function (msg, src, line, col, err) {
+    V.reportError(err || (msg + (src ? ' (' + String(src).split('/').pop() + ':' + line + ')' : '')), 'window');
+    if (typeof prevOnError === 'function') return prevOnError.apply(this, arguments);
+    return false;
+  };
+  window.addEventListener('unhandledrejection', (ev) => { V.reportError(ev && ev.reason, 'promise'); });
+  // Безопасный вызов необязательного метода: V.call(V.Audio, 'suspend') ≡ V.Audio?.suspend?.()
+  // (без синтаксиса ?. — старые Android WebView его не разбирают).
+  V.call = function (obj, fn, a, b) {
+    if (!obj || typeof obj[fn] !== 'function') return undefined;
+    try { return obj[fn](a, b); } catch (e) { V.reportError(e, fn); return undefined; }
+  };
+
+  // ───────────── Освобождение ресурсов three.js ─────────────
+  // Общие (кэшированные) геометрии и материалы помечаются V.markShared и никогда не освобождаются.
+  // V.dispose(obj) — убрать объект из сцены и освободить его геометрии и материалы (кроме общих);
+  // opts.test(res) — своя проверка «можно освобождать», opts.textures — освобождать и текстуры материалов.
+  V.markShared = (r) => { if (r && r.userData) r.userData.shared = true; return r; };
+  V.isShared = (r) => !!(r && r.userData && r.userData.shared);
+  const TEX_KEYS = ['map', 'alphaMap', 'emissiveMap', 'lightMap', 'aoMap', 'bumpMap', 'normalMap', 'specularMap', 'envMap'];
+  V.dispose = function (obj, opts) {
+    if (!obj) return;
+    opts = opts || {};
+    const ok = opts.test || ((r) => !V.isShared(r));
+    if (obj.parent && opts.detach !== false) obj.parent.remove(obj);
+    obj.traverse((o) => {
+      if (o.geometry && ok(o.geometry)) o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+      for (const m of mats) {
+        if (!ok(m)) continue;
+        if (opts.textures) for (const k of TEX_KEYS) if (m[k] && m[k].isTexture && ok(m[k])) m[k].dispose();
+        m.dispose();
+      }
+    });
+  };
+
+  // Хранилище: Android SharedPreferences через мост, иначе localStorage.
+  // saveRaw/loadRaw работают со строками (для резервных копий и проверки повреждений), save/load — с JSON.
   V.Store = {
+    saveRaw(key, s) {
+      try { if (window.AndroidBridge) { window.AndroidBridge.save(key, s); return true; } } catch (e) { /* нет моста */ }
+      try { localStorage.setItem(key, s); return true; } catch (e) { console.warn('save failed', key, e); return false; }
+    },
+    loadRaw(key) {
+      let s = '';
+      try { if (window.AndroidBridge) s = window.AndroidBridge.load(key) || ''; } catch (e) { s = ''; }
+      if (!s) { try { s = localStorage.getItem(key) || ''; } catch (e) { s = ''; } }
+      return typeof s === 'string' ? s : String(s);
+    },
     save(key, val) {
-      const s = JSON.stringify(val);
-      try { if (window.AndroidBridge) { window.AndroidBridge.save(key, s); return; } } catch (e) { /* нет моста */ }
-      try { localStorage.setItem(key, s); } catch (e) { console.warn('save failed', e); }
+      let s;
+      try { s = JSON.stringify(val); } catch (e) { console.warn('save failed', key, e); return false; }
+      return V.Store.saveRaw(key, s);
     },
     load(key) {
-      let s = '';
-      try { if (window.AndroidBridge) s = window.AndroidBridge.load(key); } catch (e) { s = ''; }
-      if (!s) { try { s = localStorage.getItem(key) || ''; } catch (e) { s = ''; } }
+      const s = V.Store.loadRaw(key);
       if (!s) return null;
       try { return JSON.parse(s); } catch (e) { return null; }
     },
